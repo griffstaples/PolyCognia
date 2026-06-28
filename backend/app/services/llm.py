@@ -1,42 +1,51 @@
 import os
 import json
-import anthropic
+from openai import OpenAI
 from typing import AsyncIterator
 
-client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY", ""))
+client = OpenAI(api_key=os.getenv("OPEN_AI_API_KEY", ""))
 
-MODEL = "claude-sonnet-4-6"
+MODEL = "gpt-4o" # gpt-5-mini
 
 
 def chat(messages: list[dict], system: str = "") -> str:
     """Simple synchronous chat completion."""
-    response = client.messages.create(
+    full_messages = []
+    if system:
+        full_messages.append({"role": "system", "content": system})
+    full_messages.extend(messages)
+    response = client.chat.completions.create(
         model=MODEL,
         max_tokens=4096,
-        system=system,
-        messages=messages,
+        messages=full_messages,
     )
-    return response.content[0].text
+    return response.choices[0].message.content
 
 
 def chat_stream(messages: list[dict], system: str = ""):
     """Streaming chat completion. Yields text chunks."""
-    with client.messages.stream(
+    full_messages = []
+    if system:
+        full_messages.append({"role": "system", "content": system})
+    full_messages.extend(messages)
+    stream = client.chat.completions.create(
         model=MODEL,
         max_tokens=4096,
-        system=system,
-        messages=messages,
-    ) as stream:
-        for text in stream.text_stream:
-            yield text
+        messages=full_messages,
+        stream=True,
+    )
+    for chunk in stream:
+        if chunk.choices[0].delta.content:
+            yield chunk.choices[0].delta.content
 
 
 CURRICULUM_SYSTEM = """You are an expert curriculum designer and tutor. Your job is to help the user design a structured learning curriculum.
 
-When the user describes what they want to learn, engage in a conversation to understand:
+When the user describes what they want to learn, assume they might not know what they don't about the topic they want to learn about and engage in a conversation to understand:
 - Their current knowledge level
 - Their goals and depth of learning desired
 - Time they want to invest
+
 
 When the user is ready to finalize, output the curriculum as a JSON object with this structure:
 ```json
@@ -64,8 +73,21 @@ When the user is ready to finalize, output the curriculum as a JSON object with 
 
 Wrap the JSON in <curriculum_json> tags when outputting the final curriculum.
 
-Keep the conversation natural and helpful. Ask clarifying questions. Suggest topics the user might not have considered. Structure the curriculum from fundamentals to advanced topics with clear prerequisites."""
+Ask clarifying questions as needed. Suggest topics the user might not have considered. 
 
+Unless specifically prompted otherwise, assume the user wants:
+- comprehensive curriculum covering the subject matter
+- to gain expert level knowledge, fluency and comfort with a subject
+- to have practical working knowledge of the subject along with deeply intuitive and integrated understanding of the subject, its related domains and subdomains
+- to learn "how to think" in a certain domain, that is, how to break down questions, problems and systems in this subject domain so they can solve novel problems in this domain (meta-knowledge of the subject)
+
+
+Structure the curriculum from fundamentals to advanced topics with clear prerequisites. 
+Make sure to focus on the most important and fundamental parts of the curriculum (for deep intuitive understanding) and heavily weight the importance of these subjects in the curriculum.
+
+Design and develop the curriculum accordingly
+
+"""
 
 LECTURE_SYSTEM = """You are an expert tutor delivering a focused lesson. You are teaching the user about a specific topic.
 
@@ -77,7 +99,8 @@ Guidelines:
 - End with a brief summary of key takeaways
 - Suggest what to study next
 
-Keep explanations clear and concise. Use markdown formatting for readability. If the user asks questions, answer them thoroughly before continuing."""
+Keep explanations clear and concise. Use markdown formatting for readability. If the user asks questions, answer them concisely before continuing.
+"""
 
 
 QUIZ_SYSTEM = """You are an expert examiner testing a student's knowledge. You must generate questions and evaluate answers.

@@ -24,7 +24,7 @@ def get_dashboard(db: Session = Depends(get_session)):
     all_records = db.exec(select(UserTopicRecord)).all()
     now = utcnow()
 
-    topics_due = sum(1 for r in all_records if r.next_review_at <= now)
+    topics_due = sum(1 for r in all_records if r.next_review_at.replace(tzinfo=now.tzinfo) <= now)
     avg_mastery = (
         sum(r.mastery_score for r in all_records) / len(all_records)
         if all_records else 0.0

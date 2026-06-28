@@ -140,7 +140,11 @@ def curriculum_chat(req: ChatRequest, db: Session = Depends(get_session)):
     match = re.search(r"<curriculum_json>(.*?)</curriculum_json>", reply, re.DOTALL)
     if match:
         try:
-            data = json.loads(match.group(1))
+            raw = match.group(1).strip()
+            # Strip markdown code fences if present (e.g. ```json ... ```)
+            raw = re.sub(r"^```\w*\n?", "", raw)
+            raw = re.sub(r"\n?```$", "", raw).strip()
+            data = json.loads(raw)
             curriculum_id = _save_curriculum(data, session, db)
             curriculum_created = True
         except (json.JSONDecodeError, KeyError):
