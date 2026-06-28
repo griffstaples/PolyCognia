@@ -17,6 +17,7 @@ interface ChatWindowProps {
 export default function ChatWindow({ messages, onSend, loading, placeholder, shortcuts }: ChatWindowProps) {
   const [input, setInput] = useState('');
   const endRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -64,7 +65,7 @@ export default function ChatWindow({ messages, onSend, loading, placeholder, sho
               }`}
             >
               {msg.role === 'assistant' ? (
-                <div className="prose prose-invert prose-sm max-w-none">
+                <div className="chat-markdown">
                   <ReactMarkdown>{msg.content}</ReactMarkdown>
                 </div>
               ) : (
@@ -84,14 +85,25 @@ export default function ChatWindow({ messages, onSend, loading, placeholder, sho
       </div>
 
       {/* Input */}
-      <form onSubmit={handleSubmit} className="flex gap-2 pt-2 border-t border-gray-800">
-        <input
-          type="text"
+      <form onSubmit={handleSubmit} className="flex gap-2 pt-2 border-t border-gray-800 items-end">
+        <textarea
+          ref={textareaRef}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value);
+            e.target.style.height = 'auto';
+            e.target.style.height = Math.min(e.target.scrollHeight, 160) + 'px';
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              handleSubmit(e);
+            }
+          }}
           placeholder={placeholder || 'Type a message...'}
           disabled={loading}
-          className="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-4 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
+          rows={1}
+          className="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-4 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500 disabled:opacity-50 resize-none"
         />
         <button
           type="submit"

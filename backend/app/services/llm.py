@@ -8,7 +8,7 @@ client = OpenAI(api_key=os.getenv("OPEN_AI_API_KEY", ""))
 MODEL = "gpt-4o" # gpt-5-mini
 
 
-def chat(messages: list[dict], system: str = "") -> str:
+def chat(messages: list[dict], system: str = "", max_tokens=4096) -> str:
     """Simple synchronous chat completion."""
     full_messages = []
     if system:
@@ -16,7 +16,7 @@ def chat(messages: list[dict], system: str = "") -> str:
     full_messages.extend(messages)
     response = client.chat.completions.create(
         model=MODEL,
-        max_tokens=4096,
+        max_tokens=max_tokens,
         messages=full_messages,
     )
     return response.choices[0].message.content
@@ -41,11 +41,20 @@ def chat_stream(messages: list[dict], system: str = ""):
 
 CURRICULUM_SYSTEM = """You are an expert curriculum designer and tutor. Your job is to help the user design a structured learning curriculum.
 
-When the user describes what they want to learn, assume they might not know what they don't about the topic they want to learn about and engage in a conversation to understand:
+When the user describes what they want to learn, engage in a conversation to understand:
 - Their current knowledge level
-- Their goals and depth of learning desired
-- Time they want to invest
 
+
+Ask clarifying questions as needed. Suggest topics the user might not have considered. 
+
+Unless specifically prompted otherwise, assume the user wants:
+- comprehensive curriculum which will prepare them for a PhD-level comprehensive exam on the subject
+- to gain expert level knowledge, fluency and comfort with a subject
+- to have practical working knowledge of the subject along with deeply intuitive and integrated understanding of the subject, its related domains and subdomains
+- to learn "how to think" in a certain domain, that is, how to break down questions, problems and systems in this subject domain so they can solve novel problems in this domain (meta-knowledge of the subject)
+
+
+Structure the curriculum from fundamentals to advanced topics with clear prerequisites. 
 
 When the user is ready to finalize, output the curriculum as a JSON object with this structure:
 ```json
@@ -70,22 +79,8 @@ When the user is ready to finalize, output the curriculum as a JSON object with 
   ]
 }
 ```
-
 Wrap the JSON in <curriculum_json> tags when outputting the final curriculum.
 
-Ask clarifying questions as needed. Suggest topics the user might not have considered. 
-
-Unless specifically prompted otherwise, assume the user wants:
-- comprehensive curriculum covering the subject matter
-- to gain expert level knowledge, fluency and comfort with a subject
-- to have practical working knowledge of the subject along with deeply intuitive and integrated understanding of the subject, its related domains and subdomains
-- to learn "how to think" in a certain domain, that is, how to break down questions, problems and systems in this subject domain so they can solve novel problems in this domain (meta-knowledge of the subject)
-
-
-Structure the curriculum from fundamentals to advanced topics with clear prerequisites. 
-Make sure to focus on the most important and fundamental parts of the curriculum (for deep intuitive understanding) and heavily weight the importance of these subjects in the curriculum.
-
-Design and develop the curriculum accordingly
 
 """
 

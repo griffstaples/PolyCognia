@@ -126,7 +126,7 @@ def curriculum_chat(req: ChatRequest, db: Session = Depends(get_session)):
     messages = [{"role": m.role, "content": m.content} for m in all_msgs if m.role != "system"]
 
     # Call LLM
-    reply = chat(messages, system=CURRICULUM_SYSTEM)
+    reply = chat(messages, system=CURRICULUM_SYSTEM, max_tokens=10000)
 
     # Save assistant message
     asst_msg = ChatMessage(session_id=session.id, role="assistant", content=reply)
