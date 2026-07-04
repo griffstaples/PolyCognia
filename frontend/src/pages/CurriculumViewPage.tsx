@@ -38,6 +38,20 @@ export default function CurriculumViewPage() {
   );
 }
 
+const importanceBadge: Record<string, string> = {
+  core: 'bg-indigo-600/20 text-indigo-400',
+  recommended: 'bg-yellow-600/20 text-yellow-400',
+  optional: 'bg-gray-600/20 text-gray-400',
+};
+
+const difficultyLabel: Record<number, string> = {
+  1: 'Introductory',
+  2: 'Beginner',
+  3: 'Intermediate',
+  4: 'Advanced',
+  5: 'Expert',
+};
+
 function TopicNode({ topic, depth }: { topic: Topic; depth: number }) {
   const [expanded, setExpanded] = useState(depth < 2);
   const hasChildren = topic.children && topic.children.length > 0;
@@ -56,6 +70,17 @@ function TopicNode({ topic, depth }: { topic: Topic; depth: number }) {
           <span className="w-5 text-gray-700 text-center text-xs">•</span>
         )}
         <span className="text-white flex-1">{topic.title}</span>
+        {topic.importance && topic.importance !== 'core' && (
+          <span className={`text-xs px-1.5 py-0.5 rounded ${importanceBadge[topic.importance] || ''}`}>
+            {topic.importance}
+          </span>
+        )}
+        {topic.difficulty != null && (
+          <span className="text-xs text-gray-500">{difficultyLabel[topic.difficulty] || `L${topic.difficulty}`}</span>
+        )}
+        {topic.estimated_hours != null && (
+          <span className="text-xs text-gray-500">{topic.estimated_hours}h</span>
+        )}
         <div className="opacity-0 group-hover:opacity-100 flex gap-1 transition-opacity">
           <Link
             to={`/lecture/${topic.id}`}
@@ -73,6 +98,18 @@ function TopicNode({ topic, depth }: { topic: Topic; depth: number }) {
       </div>
       {topic.description && (
         <p className="text-gray-500 text-sm ml-10 mb-1">{topic.description}</p>
+      )}
+      {topic.prerequisites && topic.prerequisites.length > 0 && (
+        <p className="text-gray-600 text-xs ml-10 mb-1">
+          Prerequisites: {topic.prerequisites.join(', ')}
+        </p>
+      )}
+      {topic.outcomes && topic.outcomes.length > 0 && expanded && (
+        <ul className="text-gray-500 text-xs ml-12 mb-1 list-disc list-inside">
+          {topic.outcomes.map((o, i) => (
+            <li key={i}>{o}</li>
+          ))}
+        </ul>
       )}
       {expanded && hasChildren && (
         <div>

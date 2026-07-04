@@ -61,6 +61,16 @@ export const curriculumChat = (message: string, sessionId?: number) =>
     method: 'POST',
     body: JSON.stringify({ message, session_id: sessionId }),
   });
+export const generateHierarchy = (sessionId: number) =>
+  request<GenerateHierarchyResponse>('/curricula/generate-hierarchy', {
+    method: 'POST',
+    body: JSON.stringify({ session_id: sessionId }),
+  });
+export const expandCurriculum = (sessionId: number, hierarchy?: HierarchyData) =>
+  request<ExpandResponse>('/curricula/expand', {
+    method: 'POST',
+    body: JSON.stringify({ session_id: sessionId, hierarchy }),
+  });
 
 // Lecture
 export const lectureChat = (message: string, topicId: number, sessionId?: number) =>
@@ -104,9 +114,15 @@ export interface Curriculum {
 
 export interface Topic {
   id: number;
+  slug: string;
   title: string;
   description: string;
   order: number;
+  importance: string;
+  estimated_hours: number | null;
+  difficulty: number | null;
+  prerequisites: string[];
+  outcomes: string[];
   parent_id: number | null;
   children: Topic[];
 }
@@ -114,8 +130,27 @@ export interface Topic {
 export interface ChatResponse {
   reply: string;
   session_id: number;
-  curriculum_created: boolean;
-  curriculum_id: number | null;
+}
+
+export interface HierarchyTopic {
+  id: string;
+  title: string;
+  children: HierarchyTopic[];
+}
+
+export interface HierarchyData {
+  title: string;
+  description: string;
+  topics: HierarchyTopic[];
+}
+
+export interface GenerateHierarchyResponse {
+  hierarchy: HierarchyData;
+  session_id: number;
+}
+
+export interface ExpandResponse {
+  curriculum_id: number;
 }
 
 export interface LectureChatResponse {

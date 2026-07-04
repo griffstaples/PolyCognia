@@ -1,12 +1,15 @@
 import json
-import re
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 from pydantic import BaseModel
 from app.database import get_session
 from app.auth import get_current_user
 from app.models import Curriculum, Topic, ChatSession, ChatMessage, utcnow
-from app.services.llm import chat, CURRICULUM_SYSTEM
+from app.services.llm import (
+    chat, chat_structured,
+    CURRICULUM_SYSTEM, CURRICULUM_HIERARCHY_SYSTEM, CURRICULUM_EXPAND_SYSTEM,
+    CURRICULUM_HIERARCHY_SCHEMA, CURRICULUM_EXPANDED_SCHEMA,
+)
 
 router = APIRouter(prefix="/api/curricula", tags=["curricula"], dependencies=[Depends(get_current_user)])
 
@@ -21,9 +24,15 @@ class CurriculumOut(BaseModel):
 
 class TopicOut(BaseModel):
     id: int
+    slug: str
     title: str
     description: str
     order: int
+    importance: str
+    estimated_hours: float | None
+    difficulty: int | None
+    prerequisites: list[str]
+    outcomes: list[str]
     parent_id: int | None
     children: list["TopicOut"] = []
 
@@ -60,7 +69,13 @@ def get_topics(curriculum_id: int, db: Session = Depends(get_session)):
     ).all()
 
     # Build tree
-    by_id = {t.id: TopicOut(id=t.id, title=t.title, description=t.description, order=t.order, parent_id=t.parent_id) for t in topics}
+    by_id = {t.id: TopicOut(
+        id=t.id, slug=t.slug, title=t.title, description=t.description,
+        order=t.order, importance=t.importance,
+        estimated_hours=t.estimated_hours, difficulty=t.difficulty,
+        prerequisites=t.prerequisites, outcomes=t.outcomes,
+        parent_id=t.parent_id,
+    ) for t in topics}
     roots = []
     for t in topics:
         node = by_id[t.id]
@@ -76,7 +91,6 @@ def delete_curriculum(curriculum_id: int, db: Session = Depends(get_session)):
     c = db.get(Curriculum, curriculum_id)
     if not c:
         raise HTTPException(status_code=404)
-    # Delete associated topics
     topics = db.exec(select(Topic).where(Topic.curriculum_id == curriculum_id)).all()
     for t in topics:
         db.delete(t)
@@ -95,12 +109,11 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     session_id: int
-    curriculum_created: bool = False
-    curriculum_id: int | None = None
 
 
 @router.post("/chat", response_model=ChatResponse)
 def curriculum_chat(req: ChatRequest, db: Session = Depends(get_session)):
+    """Conversational endpoint — no structured output, just discussion."""
     # Get or create session
     if req.session_id:
         session = db.get(ChatSession, req.session_id)
@@ -125,8 +138,8 @@ def curriculum_chat(req: ChatRequest, db: Session = Depends(get_session)):
     ).all()
     messages = [{"role": m.role, "content": m.content} for m in all_msgs if m.role != "system"]
 
-    # Call LLM
-    reply = chat(messages, system=CURRICULUM_SYSTEM, max_tokens=10000)
+    # Call LLM (conversational, no structured output)
+    reply = chat(messages, system=CURRICULUM_SYSTEM)
 
     # Save assistant message
     asst_msg = ChatMessage(session_id=session.id, role="assistant", content=reply)
@@ -134,27 +147,123 @@ def curriculum_chat(req: ChatRequest, db: Session = Depends(get_session)):
     session.updated_at = utcnow()
     db.commit()
 
-    # Check if curriculum JSON was generated
-    curriculum_created = False
-    curriculum_id = None
-    match = re.search(r"<curriculum_json>(.*?)</curriculum_json>", reply, re.DOTALL)
-    if match:
-        try:
-            raw = match.group(1).strip()
-            # Strip markdown code fences if present (e.g. ```json ... ```)
-            raw = re.sub(r"^```\w*\n?", "", raw)
-            raw = re.sub(r"\n?```$", "", raw).strip()
-            data = json.loads(raw)
-            curriculum_id = _save_curriculum(data, session, db)
-            curriculum_created = True
-        except (json.JSONDecodeError, KeyError):
-            pass  # LLM didn't produce valid JSON, that's ok
+    return ChatResponse(reply=reply, session_id=session.id)
 
-    return ChatResponse(
-        reply=reply, session_id=session.id,
-        curriculum_created=curriculum_created, curriculum_id=curriculum_id,
+
+# ── Generate hierarchy (structured output) ──────────────────
+
+class GenerateHierarchyRequest(BaseModel):
+    session_id: int
+
+
+class GenerateHierarchyResponse(BaseModel):
+    hierarchy: dict
+    session_id: int
+
+
+@router.post("/generate-hierarchy", response_model=GenerateHierarchyResponse)
+def generate_hierarchy(req: GenerateHierarchyRequest, db: Session = Depends(get_session)):
+    """Step 1: Generate topic hierarchy using structured output."""
+    session = db.get(ChatSession, req.session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    # Build context from conversation history
+    all_msgs = db.exec(
+        select(ChatMessage)
+        .where(ChatMessage.session_id == session.id)
+        .order_by(ChatMessage.created_at)
+    ).all()
+
+    # Summarize the conversation for the hierarchy generator
+    conversation_summary = "\n".join(
+        f"{m.role}: {m.content}" for m in all_msgs if m.role != "system"
+    )
+    prompt = (
+        f"Based on the following conversation, generate a comprehensive curriculum hierarchy.\n\n"
+        f"{conversation_summary}"
     )
 
+    # Structured output call — guaranteed valid JSON matching the schema
+    hierarchy = chat_structured(
+        messages=[{"role": "user", "content": prompt}],
+        system=CURRICULUM_HIERARCHY_SYSTEM,
+        schema=CURRICULUM_HIERARCHY_SCHEMA,
+        schema_name="curriculum_hierarchy",
+    )
+
+    # Store the hierarchy in chat history so expand can find it
+    store_msg = ChatMessage(
+        session_id=session.id, role="assistant",
+        content=json.dumps(hierarchy),
+    )
+    db.add(store_msg)
+    session.updated_at = utcnow()
+    db.commit()
+
+    return GenerateHierarchyResponse(hierarchy=hierarchy, session_id=session.id)
+
+
+# ── Expand hierarchy (structured output) ────────────────────
+
+class ExpandRequest(BaseModel):
+    session_id: int
+    hierarchy: dict | None = None  # optionally pass hierarchy directly (e.g. after edits)
+
+
+class ExpandResponse(BaseModel):
+    curriculum_id: int
+
+
+@router.post("/expand", response_model=ExpandResponse)
+def expand_curriculum(req: ExpandRequest, db: Session = Depends(get_session)):
+    """Step 2: Expand hierarchy with full details using structured output, then save."""
+    session = db.get(ChatSession, req.session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    # Use provided hierarchy, or find the most recent one from chat history
+    hierarchy_data = req.hierarchy
+    if not hierarchy_data:
+        all_msgs = db.exec(
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session.id)
+            .order_by(ChatMessage.created_at.desc())
+        ).all()
+        for msg in all_msgs:
+            try:
+                parsed = json.loads(msg.content)
+                if isinstance(parsed, dict) and "title" in parsed and "topics" in parsed:
+                    hierarchy_data = parsed
+                    break
+            except (json.JSONDecodeError, ValueError):
+                continue
+
+    if not hierarchy_data:
+        raise HTTPException(status_code=400, detail="No hierarchy found. Generate one first.")
+
+    prompt = (
+        f"Here is the curriculum hierarchy. Expand ALL topics with full details "
+        f"(description, order, importance, estimated_hours, difficulty, prerequisites, outcomes) "
+        f"and all children recursively.\n\n"
+        f"{json.dumps(hierarchy_data, indent=2)}"
+    )
+
+    # Structured output call — guaranteed valid JSON
+    expanded = chat_structured(
+        messages=[{"role": "user", "content": prompt}],
+        system=CURRICULUM_EXPAND_SYSTEM,
+        schema=CURRICULUM_EXPANDED_SCHEMA,
+        schema_name="curriculum_expanded",
+    )
+
+    # Save to database
+    curriculum_id = _save_curriculum(expanded, session, db)
+
+    return ExpandResponse(curriculum_id=curriculum_id)
+
+
+# ── Save curriculum to DB ───────────────────────────────────
 
 def _save_curriculum(data: dict, session: ChatSession, db: Session) -> int:
     curriculum = Curriculum(title=data["title"], description=data.get("description", ""))
@@ -170,11 +279,16 @@ def _save_curriculum(data: dict, session: ChatSession, db: Session) -> int:
             topic = Topic(
                 curriculum_id=curriculum.id,
                 parent_id=parent_id,
+                slug=t.get("id", ""),
                 title=t["title"],
                 description=t.get("description", ""),
                 order=t.get("order", 0),
+                importance=t.get("importance", "core"),
+                estimated_hours=t.get("estimated_hours"),
+                difficulty=t.get("difficulty"),
                 prerequisites_json=json.dumps(t.get("prerequisites", [])),
                 related_json=json.dumps(t.get("related", [])),
+                outcomes_json=json.dumps(t.get("outcomes", [])),
             )
             db.add(topic)
             db.commit()

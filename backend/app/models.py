@@ -23,12 +23,17 @@ class Topic(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     curriculum_id: int = Field(foreign_key="curriculum.id")
     parent_id: int | None = Field(default=None, foreign_key="topic.id")
+    slug: str = ""  # semantic ID e.g. "linear_algebra", used for prerequisite references
     title: str
     description: str = ""
-    order: int = 0
-    # JSON arrays of topic IDs
+    order: int = 0  # recommended learning sequence within siblings
+    importance: str = "core"  # "core" | "recommended" | "optional"
+    estimated_hours: float | None = None
+    difficulty: int | None = None  # 1-5 scale
+    # JSON arrays: prerequisites are slug references, related are slug references
     prerequisites_json: str = Field(default="[]")
     related_json: str = Field(default="[]")
+    outcomes_json: str = Field(default="[]")  # learning objectives
 
     curriculum: Curriculum | None = Relationship(back_populates="topics")
     children: list["Topic"] = Relationship(
@@ -41,12 +46,16 @@ class Topic(SQLModel, table=True):
     )
 
     @property
-    def prerequisites(self) -> list[int]:
+    def prerequisites(self) -> list[str]:
         return json.loads(self.prerequisites_json)
 
     @property
-    def related(self) -> list[int]:
+    def related(self) -> list[str]:
         return json.loads(self.related_json)
+
+    @property
+    def outcomes(self) -> list[str]:
+        return json.loads(self.outcomes_json)
 
 
 # ── User Knowledge Model ────────────────────────────────────
