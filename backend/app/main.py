@@ -10,7 +10,10 @@ from app.database import init_db
 from app.routers import auth_router, curriculum, lecture, quiz, dashboard
 
 _default_origins = ["http://localhost:5173", "http://localhost:3000"]
-CORS_ORIGINS = os.getenv("CORS_ORIGINS", "").split(",") if os.getenv("CORS_ORIGINS") else _default_origins
+_env_origins = os.getenv("CORS_ORIGINS", "")
+CORS_ORIGINS = ["*"] if _env_origins.strip() == "*" else (
+    [o.strip() for o in _env_origins.split(",") if o.strip()] if _env_origins else _default_origins
+)
 
 
 @asynccontextmanager
