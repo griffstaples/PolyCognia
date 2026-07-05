@@ -77,6 +77,48 @@ class UserTopicRecord(SQLModel, table=True):
 
 # ── Chat Sessions ───────────────────────────────────────────
 
+# ── Knowledge Graph ────────────────────────────────────────
+
+class KnowledgeNode(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    name: str  # canonical concept name, e.g. "Rotation Matrices"
+    description: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class KnowledgeEdge(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    source_id: int = Field(foreign_key="knowledgenode.id")
+    target_id: int = Field(foreign_key="knowledgenode.id")
+    relation: str = "related"  # "prerequisite" | "related" | "part_of"
+
+
+class TopicConceptLink(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    topic_id: int = Field(foreign_key="topic.id")
+    node_id: int = Field(foreign_key="knowledgenode.id")
+    relevance: float = 1.0  # 0-1, how central this concept is to the topic
+
+
+class UserKnowledge(SQLModel, table=True):
+    """One row per review event. The most recent row for a given node_id
+    represents the current knowledge state. Historical rows form the
+    learning trajectory for that concept."""
+    id: int | None = Field(default=None, primary_key=True)
+    node_id: int = Field(foreign_key="knowledgenode.id")  # many-to-one
+    mastery_score: float = 0.0  # 0-1, mastery at this point in time
+    stability: float = 1.0  # half-life in days for decay
+    review_count: int = 0  # cumulative review count at this point
+    weak_points_json: str = Field(default="[]")
+    created_at: datetime = Field(default_factory=utcnow)
+
+    @property
+    def weak_points(self) -> list[str]:
+        return json.loads(self.weak_points_json)
+
+
+# ── Chat Sessions ───────────────────────────────────────────
+
 class ChatSession(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     session_type: str  # "curriculum" | "lecture" | "quiz"
@@ -101,6 +143,7 @@ class QuizAttempt(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     topic_id: int = Field(foreign_key="topic.id")
     session_id: int | None = Field(default=None, foreign_key="chatsession.id")
+    node_id: int | None = Field(default=None, foreign_key="knowledgenode.id")
     question_type: str  # "recall" | "synthesis" | "derivation" | "teach_back"
     question: str
     user_answer: str = ""

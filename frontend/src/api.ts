@@ -93,6 +93,11 @@ export const submitAnswer = (sessionId: number, answer: string) =>
     method: 'POST',
     body: JSON.stringify({ session_id: sessionId, answer }),
   });
+export const nextQuestion = (sessionId: number) =>
+  request<NextQuestionResponse>('/quiz/next', {
+    method: 'POST',
+    body: JSON.stringify({ session_id: sessionId }),
+  });
 
 // Types
 export interface DashboardStats {
@@ -175,6 +180,12 @@ export interface QuizStartResponse {
   question_type: string;
 }
 
+export interface NextQuestionResponse {
+  question: string;
+  question_type: string;
+  question_number: number;
+}
+
 export interface QuizAnswerResponse {
   accuracy: number;
   concision: number;
@@ -184,4 +195,5 @@ export interface QuizAnswerResponse {
   correct_answer: string;
   mastery_score: number;
   next_review_in: string;
+  question_number: number;
 }

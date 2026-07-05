@@ -4,8 +4,9 @@ from sqlmodel import Session, select
 from pydantic import BaseModel
 from app.database import get_session
 from app.auth import get_current_user
-from app.models import Topic, ChatSession, ChatMessage, UserTopicRecord, utcnow
+from app.models import Topic, ChatSession, ChatMessage, UserKnowledge, utcnow
 from app.services.llm import chat_stream, LECTURE_SYSTEM
+from app.services.knowledge import get_or_create_knowledge_for_topic
 
 router = APIRouter(prefix="/api/lecture", tags=["lecture"], dependencies=[Depends(get_current_user)])
 
@@ -89,20 +90,16 @@ def mark_topic_studied(topic_id: int, db: Session = Depends(get_session)):
     if not topic:
         raise HTTPException(status_code=404, detail="Topic not found")
 
-    record = db.exec(
-        select(UserTopicRecord).where(UserTopicRecord.topic_id == topic_id)
-    ).first()
+    uk, node = get_or_create_knowledge_for_topic(topic_id, db)
 
-    if not record:
-        record = UserTopicRecord(
-            topic_id=topic_id,
+    if uk.review_count == 0 and uk.mastery_score == 0.0:
+        # First engagement: create a new record marking it as studied
+        uk = UserKnowledge(
+            node_id=node.id,
             mastery_score=0.1,  # Studied but not yet tested
-            last_reviewed_at=utcnow(),
-            next_review_at=utcnow(),  # Available for quiz immediately
+            review_count=0,
         )
-        db.add(record)
-    else:
-        record.last_reviewed_at = utcnow()
+        db.add(uk)
+        db.commit()
 
-    db.commit()
     return {"ok": True}

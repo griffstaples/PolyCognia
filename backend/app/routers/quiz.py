@@ -1,16 +1,22 @@
 import json
-import re
-from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 from pydantic import BaseModel
 from app.database import get_session
 from app.auth import get_current_user
 from app.models import (
-    Topic, ChatSession, ChatMessage, UserTopicRecord,
-    QuizAttempt, Curriculum, utcnow,
+    Topic, ChatSession, ChatMessage, TopicConceptLink,
+    QuizAttempt, Curriculum,
 )
-from app.services.llm import chat, QUIZ_SYSTEM
+from app.services.llm import (
+    chat_structured, QUIZ_SYSTEM, QUIZ_EVAL_SYSTEM,
+    QUIZ_QUESTION_SCHEMA, QUIZ_EVALUATION_SCHEMA,
+)
+from app.services.knowledge import (
+    get_effective_mastery, is_due_for_review,
+    get_or_create_knowledge_for_topic, update_knowledge_from_quiz,
+    get_all_latest_knowledge, format_next_review,
+)
 
 router = APIRouter(prefix="/api/quiz", tags=["quiz"], dependencies=[Depends(get_current_user)])
 
@@ -27,6 +33,16 @@ class QuizStartResponse(BaseModel):
     question_type: str
 
 
+class NextQuestionRequest(BaseModel):
+    session_id: int
+
+
+class NextQuestionResponse(BaseModel):
+    question: str
+    question_type: str
+    question_number: int
+
+
 class QuizAnswerRequest(BaseModel):
     session_id: int
     answer: str
@@ -41,6 +57,7 @@ class QuizAnswerResponse(BaseModel):
     correct_answer: str
     mastery_score: float
     next_review_in: str
+    question_number: int
 
 
 class DueTopicOut(BaseModel):
@@ -54,34 +71,107 @@ class DueTopicOut(BaseModel):
 
 @router.get("/due", response_model=list[DueTopicOut])
 def get_due_topics(db: Session = Depends(get_session)):
-    """Get topics due for review, ordered by urgency."""
-    records = db.exec(
-        select(UserTopicRecord).order_by(UserTopicRecord.next_review_at)
-    ).all()
+    """Get topics due for review, ordered by effective mastery (lowest first)."""
+    records = get_all_latest_knowledge(db)
 
-    now = utcnow()
     result = []
-    for r in records:
-        topic = db.get(Topic, r.topic_id)
+    for uk in records:
+        eff_mastery = get_effective_mastery(uk)
+
+        # Find a topic linked to this concept
+        link = db.exec(
+            select(TopicConceptLink).where(TopicConceptLink.node_id == uk.node_id)
+        ).first()
+        if not link:
+            continue
+        topic = db.get(Topic, link.topic_id)
         if not topic:
             continue
         curriculum = db.get(Curriculum, topic.curriculum_id)
 
-        if r.next_review_at <= now:
-            urgency = "overdue" if (now - r.next_review_at).days > 1 else "due"
+        if eff_mastery < 0.3:
+            urgency = "overdue"
+        elif eff_mastery < 0.5:
+            urgency = "due"
         else:
             urgency = "upcoming"
 
         result.append(DueTopicOut(
-            topic_id=r.topic_id,
+            topic_id=link.topic_id,
             topic_title=topic.title,
             curriculum_title=curriculum.title if curriculum else "",
-            mastery_score=r.mastery_score,
-            last_reviewed=r.last_reviewed_at.isoformat() if r.last_reviewed_at else None,
+            mastery_score=round(eff_mastery, 3),
+            last_reviewed=uk.created_at.isoformat() if uk.created_at else None,
             urgency=urgency,
         ))
 
+    # Sort by mastery ascending (most urgent first)
+    result.sort(key=lambda x: x.mastery_score)
     return result
+
+
+def _question_type_for_mastery(mastery: float) -> str:
+    if mastery < 0.3:
+        return "recall"
+    elif mastery < 0.6:
+        return "synthesis"
+    elif mastery < 0.8:
+        return "derivation"
+    return "teach_back"
+
+
+def _generate_question(
+    topic: Topic, mastery: float, weak_points: list[str],
+    session_id: int, previous_questions: list[str], db: Session,
+) -> tuple[str, str]:
+    """Generate a quiz question, save messages and attempt. Returns (question_text, question_type)."""
+    q_type = _question_type_for_mastery(mastery)
+
+    # Build context with weak points emphasis
+    weak_section = "None identified yet"
+    if weak_points:
+        weak_section = "\n".join(f"  - {wp}" for wp in weak_points)
+
+    prev_section = ""
+    if previous_questions:
+        prev_section = (
+            "\n\nPrevious questions already asked in this quiz (do NOT repeat these):\n"
+            + "\n".join(f"  - {q}" for q in previous_questions)
+        )
+
+    context = f"""Topic: {topic.title}
+Description: {topic.description}
+Current mastery: {mastery:.1%}
+Required question type: {q_type}
+
+Known weak points (prioritize these):
+{weak_section}{prev_section}
+
+Generate a {q_type} question for this topic. Focus on the weak points listed above — these are the areas the student struggles with most."""
+
+    messages = [{"role": "user", "content": context}]
+    q_data = chat_structured(
+        messages, system=QUIZ_SYSTEM,
+        schema=QUIZ_QUESTION_SCHEMA, schema_name="quiz_question",
+    )
+    question_text = q_data["question"]
+    q_type = q_data.get("question_type", q_type)
+
+    # Save messages
+    db.add(ChatMessage(session_id=session_id, role="user", content=context))
+    db.add(ChatMessage(session_id=session_id, role="assistant", content=json.dumps(q_data)))
+
+    # Create quiz attempt record
+    attempt = QuizAttempt(
+        topic_id=topic.id,
+        session_id=session_id,
+        question_type=q_type,
+        question=question_text,
+    )
+    db.add(attempt)
+    db.commit()
+
+    return question_text, q_type
 
 
 @router.post("/start", response_model=QuizStartResponse)
@@ -91,32 +181,24 @@ def start_quiz(req: QuizStartRequest, db: Session = Depends(get_session)):
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found")
     else:
-        # Auto-select most due topic
-        record = db.exec(
-            select(UserTopicRecord)
-            .where(UserTopicRecord.next_review_at <= utcnow())
-            .order_by(UserTopicRecord.next_review_at)
-        ).first()
-        if not record:
+        # Auto-select concept with lowest effective mastery
+        all_uk = get_all_latest_knowledge(db)
+        due = [(uk, get_effective_mastery(uk)) for uk in all_uk if is_due_for_review(uk)]
+        if not due:
             raise HTTPException(status_code=404, detail="No topics due for review")
-        topic = db.get(Topic, record.topic_id)
+        due.sort(key=lambda x: x[1])
+        best_uk = due[0][0]
+        link = db.exec(
+            select(TopicConceptLink).where(TopicConceptLink.node_id == best_uk.node_id)
+        ).first()
+        if not link:
+            raise HTTPException(status_code=404, detail="No topics due for review")
+        topic = db.get(Topic, link.topic_id)
 
-    # Get current mastery
-    record = db.exec(
-        select(UserTopicRecord).where(UserTopicRecord.topic_id == topic.id)
-    ).first()
-    mastery = record.mastery_score if record else 0.0
-    weak_points = record.weak_points if record else []
-
-    # Determine question type based on mastery
-    if mastery < 0.3:
-        q_type = "recall"
-    elif mastery < 0.6:
-        q_type = "synthesis"
-    elif mastery < 0.8:
-        q_type = "derivation"
-    else:
-        q_type = "teach_back"
+    # Get current mastery (with decay)
+    uk, _node = get_or_create_knowledge_for_topic(topic.id, db)
+    mastery = get_effective_mastery(uk)
+    weak_points = uk.weak_points
 
     # Create quiz session
     session = ChatSession(
@@ -129,43 +211,9 @@ def start_quiz(req: QuizStartRequest, db: Session = Depends(get_session)):
     db.commit()
     db.refresh(session)
 
-    # Generate question
-    context = f"""Topic: {topic.title}
-Description: {topic.description}
-Current mastery: {mastery:.1%}
-Required question type: {q_type}
-Known weak points: {json.dumps(weak_points) if weak_points else 'None identified yet'}
-
-Generate a {q_type} question for this topic. Focus on weak points if any are known."""
-
-    messages = [{"role": "user", "content": context}]
-    reply = chat(messages, system=QUIZ_SYSTEM)
-
-    # Parse question from response
-    question_text = reply
-    match = re.search(r"<quiz_question>(.*?)</quiz_question>", reply, re.DOTALL)
-    if match:
-        try:
-            q_data = json.loads(match.group(1))
-            question_text = q_data.get("question", reply)
-            q_type = q_data.get("question_type", q_type)
-        except json.JSONDecodeError:
-            pass
-
-    # Save messages
-    db.add(ChatMessage(session_id=session.id, role="user", content=context))
-    db.add(ChatMessage(session_id=session.id, role="assistant", content=reply))
-
-    # Create quiz attempt record
-    attempt = QuizAttempt(
-        topic_id=topic.id,
-        session_id=session.id,
-        question_type=q_type,
-        question=question_text,
+    question_text, q_type = _generate_question(
+        topic, mastery, weak_points, session.id, [], db,
     )
-    db.add(attempt)
-    db.commit()
-    db.refresh(attempt)
 
     return QuizStartResponse(
         session_id=session.id,
@@ -176,18 +224,65 @@ Generate a {q_type} question for this topic. Focus on weak points if any are kno
     )
 
 
+@router.post("/next", response_model=NextQuestionResponse)
+def next_question(req: NextQuestionRequest, db: Session = Depends(get_session)):
+    """Generate the next question within an existing quiz session."""
+    session = db.get(ChatSession, req.session_id)
+    if not session or session.session_type != "quiz":
+        raise HTTPException(status_code=404, detail="Quiz session not found")
+
+    topic = db.get(Topic, session.topic_id)
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found")
+
+    # Get latest mastery (may have been updated by previous answers in this session)
+    uk, _node = get_or_create_knowledge_for_topic(topic.id, db)
+    mastery = get_effective_mastery(uk)
+    weak_points = uk.weak_points
+
+    # Collect previous questions in this session to avoid repeats
+    existing_attempts = db.exec(
+        select(QuizAttempt)
+        .where(QuizAttempt.session_id == session.id)
+        .order_by(QuizAttempt.created_at)
+    ).all()
+    previous_questions = [a.question for a in existing_attempts]
+
+    question_text, q_type = _generate_question(
+        topic, mastery, weak_points, session.id, previous_questions, db,
+    )
+
+    return NextQuestionResponse(
+        question=question_text,
+        question_type=q_type,
+        question_number=len(previous_questions) + 1,
+    )
+
+
 @router.post("/answer", response_model=QuizAnswerResponse)
 def submit_answer(req: QuizAnswerRequest, db: Session = Depends(get_session)):
     session = db.get(ChatSession, req.session_id)
     if not session:
         raise HTTPException(status_code=404)
 
-    # Get the quiz attempt for this session
+    # Get the latest unanswered quiz attempt for this session
     attempt = db.exec(
-        select(QuizAttempt).where(QuizAttempt.session_id == session.id)
+        select(QuizAttempt)
+        .where(QuizAttempt.session_id == session.id, QuizAttempt.user_answer == "")
+        .order_by(QuizAttempt.created_at.desc())
     ).first()
     if not attempt:
-        raise HTTPException(status_code=404, detail="No quiz attempt found")
+        raise HTTPException(status_code=404, detail="No unanswered quiz attempt found")
+
+    # Count which question number this is
+    all_attempts = db.exec(
+        select(QuizAttempt)
+        .where(QuizAttempt.session_id == session.id)
+        .order_by(QuizAttempt.created_at)
+    ).all()
+    question_number = next(
+        (i + 1 for i, a in enumerate(all_attempts) if a.id == attempt.id), 1
+    )
 
     topic = db.get(Topic, attempt.topic_id)
 
@@ -214,26 +309,17 @@ Evaluate this answer for accuracy, concision, and completeness."""
     messages = [{"role": m.role, "content": m.content} for m in all_msgs if m.role != "system"]
     messages.append({"role": "user", "content": eval_context})
 
-    reply = chat(messages, system=QUIZ_SYSTEM)
+    ev = chat_structured(
+        messages, system=QUIZ_EVAL_SYSTEM,
+        schema=QUIZ_EVALUATION_SCHEMA, schema_name="quiz_evaluation",
+    )
 
-    # Parse evaluation
-    accuracy, concision, completeness = 5.0, 5.0, 5.0
-    feedback = reply
-    weak_points = []
-    correct_answer = ""
-
-    match = re.search(r"<quiz_evaluation>(.*?)</quiz_evaluation>", reply, re.DOTALL)
-    if match:
-        try:
-            ev = json.loads(match.group(1))
-            accuracy = float(ev.get("accuracy", 5))
-            concision = float(ev.get("concision", 5))
-            completeness = float(ev.get("completeness", 5))
-            feedback = ev.get("feedback", reply)
-            weak_points = ev.get("weak_points", [])
-            correct_answer = ev.get("correct_answer", "")
-        except (json.JSONDecodeError, ValueError):
-            pass
+    accuracy = float(ev["accuracy"])
+    concision = float(ev["concision"])
+    completeness = float(ev["completeness"])
+    feedback = ev["feedback"]
+    weak_points = ev["weak_points"]
+    correct_answer = ev["correct_answer"]
 
     # Update attempt
     attempt.user_answer = req.answer
@@ -243,56 +329,14 @@ Evaluate this answer for accuracy, concision, and completeness."""
     attempt.feedback = feedback
 
     # Save assistant message
-    db.add(ChatMessage(session_id=session.id, role="assistant", content=reply))
+    db.add(ChatMessage(session_id=session.id, role="assistant", content=json.dumps(ev)))
 
     # Update knowledge model
     composite_score = (accuracy + concision + completeness) / 30.0  # 0-1
-    record = db.exec(
-        select(UserTopicRecord).where(UserTopicRecord.topic_id == attempt.topic_id)
-    ).first()
 
-    if not record:
-        record = UserTopicRecord(topic_id=attempt.topic_id)
-        db.add(record)
-
-    # Weighted moving average for mastery
-    old_weight = 0.6
-    record.mastery_score = old_weight * record.mastery_score + (1 - old_weight) * composite_score
-    record.review_count += 1
-    record.last_reviewed_at = utcnow()
-
-    # Update weak points
-    existing_weak = record.weak_points
-    all_weak = list(set(existing_weak + weak_points))
-    # Remove weak points if score is high enough
-    if composite_score > 0.8:
-        all_weak = [w for w in all_weak if w in weak_points]
-    record.weak_points_json = json.dumps(all_weak)
-
-    # Spaced repetition: update stability and next review
-    if composite_score >= 0.7:
-        record.stability = min(record.stability * 2.5, 365)  # Cap at 1 year
-    elif composite_score >= 0.4:
-        record.stability = max(record.stability * 0.8, 0.5)
-    else:
-        record.stability = 0.5  # Reset to half a day
-
-    record.next_review_at = utcnow() + timedelta(days=record.stability)
-
-    db.commit()
-
-    # Format next review for display
-    days = record.stability
-    if days < 1:
-        next_review_str = "later today"
-    elif days < 2:
-        next_review_str = "tomorrow"
-    elif days < 7:
-        next_review_str = f"in {int(days)} days"
-    elif days < 30:
-        next_review_str = f"in {int(days / 7)} weeks"
-    else:
-        next_review_str = f"in {int(days / 30)} months"
+    uk, node = get_or_create_knowledge_for_topic(attempt.topic_id, db)
+    attempt.node_id = node.id
+    uk = update_knowledge_from_quiz(node.id, composite_score, weak_points, db)
 
     return QuizAnswerResponse(
         accuracy=accuracy,
@@ -301,6 +345,7 @@ Evaluate this answer for accuracy, concision, and completeness."""
         feedback=feedback,
         weak_points=weak_points,
         correct_answer=correct_answer,
-        mastery_score=record.mastery_score,
-        next_review_in=next_review_str,
+        mastery_score=uk.mastery_score,
+        next_review_in=format_next_review(uk.stability),
+        question_number=question_number,
     )

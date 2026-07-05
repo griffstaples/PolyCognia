@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { startQuiz, submitAnswer, type QuizStartResponse, type QuizAnswerResponse } from '../api';
+import { startQuiz, submitAnswer, nextQuestion, type QuizStartResponse, type QuizAnswerResponse } from '../api';
 
 type Phase = 'start' | 'question' | 'result';
 
@@ -41,13 +41,21 @@ export default function QuizPage() {
     }
   };
 
-  const handleNext = () => {
-    setQuiz(null);
+  const handleNext = async () => {
+    if (!quiz) return;
+    setLoading(true);
     setAnswer('');
     setResult(null);
-    setPhase('start');
-    // Auto-start next quiz
-    handleStart();
+    setError('');
+    try {
+      const next = await nextQuestion(quiz.session_id);
+      setQuiz({ ...quiz, question: next.question, question_type: next.question_type });
+      setPhase('question');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to get next question');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const scoreColor = (score: number) => {

@@ -10,6 +10,7 @@ from app.services.llm import (
     CURRICULUM_SYSTEM, CURRICULUM_HIERARCHY_SYSTEM, CURRICULUM_EXPAND_SYSTEM,
     CURRICULUM_HIERARCHY_SCHEMA, CURRICULUM_EXPANDED_SCHEMA,
 )
+from app.services.knowledge import match_topics_to_concepts
 
 router = APIRouter(prefix="/api/curricula", tags=["curricula"], dependencies=[Depends(get_current_user)])
 
@@ -259,6 +260,9 @@ def expand_curriculum(req: ExpandRequest, db: Session = Depends(get_session)):
 
     # Save to database
     curriculum_id = _save_curriculum(expanded, session, db)
+
+    # Match topics to knowledge graph concepts
+    match_topics_to_concepts(curriculum_id, db)
 
     return ExpandResponse(curriculum_id=curriculum_id)
 
