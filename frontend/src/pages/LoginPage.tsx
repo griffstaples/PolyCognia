@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { login, setToken } from '../api';
+import Logo from '../components/Logo';
 
 export default function LoginPage() {
   const [password, setPassword] = useState('');
@@ -24,30 +25,26 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-950 flex items-center justify-center">
-      <form
-        onSubmit={handleSubmit}
-        className="bg-gray-900 border border-gray-800 rounded-xl p-8 w-full max-w-sm"
-      >
-        <h1 className="text-2xl font-semibold text-white mb-6 text-center">LearnApp</h1>
-        {error && (
-          <p className="text-red-400 text-sm mb-4 text-center">{error}</p>
-        )}
-        <input
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder="Password"
-          autoFocus
-          className="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500 mb-4"
-        />
-        <button
-          type="submit"
-          disabled={loading}
-          className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg text-white font-medium transition-colors"
-        >
-          {loading ? 'Logging in...' : 'Login'}
-        </button>
+    <div className="flex min-h-screen items-center justify-center px-4">
+      <form onSubmit={handleSubmit} className="fade-up w-full max-w-sm text-center">
+        <Logo className="mx-auto size-14 drop-shadow-[0_0_32px_rgba(251,191,36,0.4)]" />
+        <h1 className="mt-6 font-display text-4xl font-medium tracking-tight text-stone-50">Polycognia</h1>
+        <p className="mt-2 font-display italic text-stone-400">Learn it well enough to explain it.</p>
+
+        <div className="card mt-10 space-y-4 p-6 text-left">
+          {error && <p className="error">{error}</p>}
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Password"
+            autoFocus
+            className="field"
+          />
+          <button type="submit" disabled={loading} className="btn btn-primary w-full py-3">
+            {loading ? <span className="loading">Logging in</span> : 'Log in'}
+          </button>
+        </div>
       </form>
     </div>
   );

@@ -1,12 +1,14 @@
+"""Lectures: a tutoring conversation about one topic."""
+import json
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
-from sqlmodel import Session, select
 from pydantic import BaseModel
-from app.database import get_session
+from sqlmodel import Session, select
+
 from app.auth import get_current_user
-from app.models import Topic, ChatSession, ChatMessage, UserKnowledge, utcnow
-from app.services.llm import chat_stream, LECTURE_SYSTEM
-from app.services.knowledge import get_or_create_knowledge_for_topic
+from app.database import get_session
+from app.models import ChatMessage, ChatSession, Topic, utcnow
+from app.services.knowledge import describe_knowledge, get_latest_knowledge, get_node_for_topic, mark_studied
+from app.services.llm import LECTURE_SYSTEM, chat
 
 router = APIRouter(prefix="/api/lecture", tags=["lecture"], dependencies=[Depends(get_current_user)])
 
@@ -22,84 +24,65 @@ class LectureChatResponse(BaseModel):
     session_id: int
 
 
+@router.get("/topic/{topic_id}")
+def get_lecture_topic(topic_id: int, db: Session = Depends(get_session)):
+    topic = _get_topic_or_404(topic_id, db)
+    return {"id": topic.id, "title": topic.title, "description": topic.description}
+
+
 @router.post("/chat", response_model=LectureChatResponse)
 def lecture_chat(req: LectureChatRequest, db: Session = Depends(get_session)):
-    topic = db.get(Topic, req.topic_id)
-    if not topic:
-        raise HTTPException(status_code=404, detail="Topic not found")
+    topic = _get_topic_or_404(req.topic_id, db)
 
-    # Get or create session
     if req.session_id:
         session = db.get(ChatSession, req.session_id)
         if not session:
-            raise HTTPException(status_code=404, detail="Session not found")
+            raise HTTPException(404, "Session not found")
     else:
-        session = ChatSession(
-            session_type="lecture",
-            topic_id=topic.id,
-            curriculum_id=topic.curriculum_id,
-            title=f"Lecture: {topic.title}",
-        )
+        session = ChatSession(session_type="lecture", topic_id=topic.id,
+                              curriculum_id=topic.curriculum_id, title=f"Lecture: {topic.title}")
         db.add(session)
         db.commit()
         db.refresh(session)
 
-    # Save user message
-    user_msg = ChatMessage(session_id=session.id, role="user", content=req.message)
-    db.add(user_msg)
+    db.add(ChatMessage(session_id=session.id, role="user", content=req.message))
     db.commit()
 
-    # Build context with topic info
-    topic_context = f"Topic: {topic.title}\nDescription: {topic.description}"
+    # Prerequisites are stored as slugs of other topics in the same curriculum.
+    prereq_titles = db.exec(select(Topic.title).where(
+        Topic.curriculum_id == topic.curriculum_id, Topic.slug.in_(topic.prerequisites),
+    )).all()
+    node = get_node_for_topic(topic.id, db)
+    system = (
+        f"{LECTURE_SYSTEM}\n"
+        f"--- Topic ---\n{topic.title}: {topic.description}\n"
+        f"Learning outcomes: {json.dumps(topic.outcomes)}\n"
+        f"Prerequisites: {', '.join(prereq_titles) or 'none'}\n"
+        f"--- What we know about the learner on this topic ---\n"
+        f"{describe_knowledge(get_latest_knowledge(node.id, db))}"
+    )
 
-    # Get prerequisites info
-    prereq_ids = topic.prerequisites
-    if prereq_ids:
-        prereqs = [db.get(Topic, pid) for pid in prereq_ids]
-        prereq_names = [p.title for p in prereqs if p]
-        topic_context += f"\nPrerequisites: {', '.join(prereq_names)}"
-
-    system = f"{LECTURE_SYSTEM}\n\n--- Current Topic Context ---\n{topic_context}"
-
-    # Build message history
-    all_msgs = db.exec(
-        select(ChatMessage)
-        .where(ChatMessage.session_id == session.id)
-        .order_by(ChatMessage.created_at)
+    history = db.exec(
+        select(ChatMessage).where(ChatMessage.session_id == session.id).order_by(ChatMessage.created_at)
     ).all()
-    messages = [{"role": m.role, "content": m.content} for m in all_msgs if m.role != "system"]
+    reply = chat([{"role": m.role, "content": m.content} for m in history], system=system)
 
-    # Collect streamed response
-    chunks = []
-    for chunk in chat_stream(messages, system=system):
-        chunks.append(chunk)
-    reply = "".join(chunks)
-
-    # Save assistant message
-    asst_msg = ChatMessage(session_id=session.id, role="assistant", content=reply)
-    db.add(asst_msg)
+    db.add(ChatMessage(session_id=session.id, role="assistant", content=reply))
     session.updated_at = utcnow()
+    db.add(session)
     db.commit()
-
     return LectureChatResponse(reply=reply, session_id=session.id)
 
 
 @router.post("/mark-studied/{topic_id}")
 def mark_topic_studied(topic_id: int, db: Session = Depends(get_session)):
+    _get_topic_or_404(topic_id, db)
+    mark_studied(get_node_for_topic(topic_id, db).id, db)
+    return {"ok": True}
+
+
+def _get_topic_or_404(topic_id: int, db: Session) -> Topic:
     topic = db.get(Topic, topic_id)
     if not topic:
-        raise HTTPException(status_code=404, detail="Topic not found")
-
-    uk, node = get_or_create_knowledge_for_topic(topic_id, db)
-
-    if uk.review_count == 0 and uk.mastery_score == 0.0:
-        # First engagement: create a new record marking it as studied
-        uk = UserKnowledge(
-            node_id=node.id,
-            mastery_score=0.1,  # Studied but not yet tested
-            review_count=0,
-        )
-        db.add(uk)
-        db.commit()
-
-    return {"ok": True}
+        raise HTTPException(404, "Topic not found")
+    return topic

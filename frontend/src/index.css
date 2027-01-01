@@ -1,87 +1,167 @@
 @import "tailwindcss";
 
+/* ── Look & feel ─────────────────────────────────────────────
+   Warm dark "night study" palette: stone neutrals, amber accent,
+   Fraunces (serif) for headings and exam questions, Inter for UI.
+   The classes below are shared by every page, so a page reads as
+   "card", "btn btn-primary", "field" instead of long class lists. */
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Fraunces", ui-serif, Georgia, serif;
+}
+
+body {
+  @apply bg-stone-950 font-sans text-stone-200 antialiased;
+  /* A soft lamplight glow at the top of the page. */
+  background-image: radial-gradient(ellipse 70% 45% at 50% -5%, rgb(251 191 36 / 0.09), transparent 70%);
+  background-attachment: fixed;
+}
+
+::selection {
+  @apply bg-amber-400/30 text-amber-50;
+}
+
+@layer components {
+  .page-title {
+    @apply font-display text-3xl font-medium tracking-tight text-stone-50 sm:text-4xl;
+  }
+  .eyebrow {
+    @apply text-xs font-medium uppercase tracking-[0.14em] text-stone-500;
+  }
+
+  .card {
+    @apply rounded-2xl border border-white/[0.07] bg-stone-900/60 shadow-lg shadow-black/20;
+  }
+
+  .field {
+    @apply w-full rounded-xl border border-white/10 bg-stone-900/80 px-4 py-3 text-stone-100 placeholder-stone-500
+      transition-colors focus:border-amber-400/60 focus:outline-none focus:ring-4 focus:ring-amber-400/10 disabled:opacity-60;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-medium
+      transition-all duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45;
+  }
+  .btn-primary {
+    @apply bg-amber-400 text-stone-950 shadow-md shadow-amber-500/20 hover:bg-amber-300 hover:shadow-amber-400/30;
+  }
+  .btn-secondary {
+    @apply border border-white/10 bg-white/[0.04] text-stone-200 hover:border-white/20 hover:bg-white/[0.08];
+  }
+  .btn-ghost {
+    @apply text-stone-400 hover:bg-white/[0.05] hover:text-stone-100;
+  }
+  .btn-sm {
+    @apply rounded-lg px-2.5 py-1 text-xs;
+  }
+
+  .chip {
+    @apply inline-flex items-center rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-stone-400;
+  }
+
+  .link {
+    @apply text-amber-300/90 transition-colors hover:text-amber-200;
+  }
+
+  .error {
+    @apply rounded-xl border border-rose-500/20 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-300;
+  }
+}
+
+/* ── Motion ── */
+
+/* Content that appears after waiting (a grade, a new card) slides in gently. */
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.fade-up {
+  animation: fade-up 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+/* Any element with class "loading" gets animated trailing dots. */
+@keyframes ellipsis {
+  to { width: 1.1em; }
+}
+.loading::after {
+  content: "...";
+  display: inline-block;
+  width: 0;
+  overflow: hidden;
+  vertical-align: bottom;
+  animation: ellipsis 1.2s steps(4, jump-none) infinite;
+}
+
+/* Three bouncing dots: "the model is thinking". */
+@keyframes bounce-dot {
+  0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-3px); }
+}
+.thinking {
+  display: inline-flex;
+  gap: 4px;
+}
+.thinking i {
+  @apply size-1.5 rounded-full bg-amber-300;
+  animation: bounce-dot 1.2s infinite ease-in-out;
+}
+.thinking i:nth-child(2) { animation-delay: 0.15s; }
+.thinking i:nth-child(3) { animation-delay: 0.3s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-up, .thinking i, .loading::after { animation: none; }
+  .loading::after { width: auto; }
+}
+
+/* ── Markdown (lectures, feedback, homework) ── */
+
+/* Colour and size come from the container, so the same markdown can be body text or a big exam question. */
 .chat-markdown {
-  color: #f3f4f6;
-  font-size: 1rem;
-  line-height: 1.625;
+  line-height: 1.7;
 }
-
-.chat-markdown p {
-  margin-top: 0.75em;
-  margin-bottom: 0.75em;
+.chat-markdown > :first-child { margin-top: 0; }
+.chat-markdown > :last-child { margin-bottom: 0; }
+.chat-markdown p,
+.chat-markdown ul,
+.chat-markdown ol,
+.chat-markdown pre,
+.chat-markdown blockquote,
+.chat-markdown table {
+  margin-top: 0.8em;
+  margin-bottom: 0.8em;
 }
-
-.chat-markdown p:first-child {
-  margin-top: 0;
-}
-
-.chat-markdown p:last-child {
-  margin-bottom: 0;
-}
-
 .chat-markdown h1,
 .chat-markdown h2,
 .chat-markdown h3 {
-  margin-top: 1.25em;
+  @apply font-display font-medium text-stone-50;
+  margin-top: 1.4em;
   margin-bottom: 0.5em;
-  font-weight: 600;
+  line-height: 1.3;
 }
-
-.chat-markdown h1 {
-  font-size: 1.25em;
-}
-.chat-markdown h2 {
-  font-size: 1.125em;
-}
-.chat-markdown h3 {
-  font-size: 1em;
-}
-
+.chat-markdown h1 { font-size: 1.4em; }
+.chat-markdown h2 { font-size: 1.22em; }
+.chat-markdown h3 { font-size: 1.05em; }
 .chat-markdown ul,
-.chat-markdown ol {
-  margin-top: 0.75em;
-  margin-bottom: 0.75em;
-  padding-left: 1.5em;
+.chat-markdown ol { padding-left: 1.4em; }
+.chat-markdown ul { list-style-type: disc; }
+.chat-markdown ol { list-style-type: decimal; }
+.chat-markdown li { margin: 0.3em 0; }
+.chat-markdown li::marker { @apply text-amber-400/70; }
+.chat-markdown strong { @apply font-semibold text-stone-50; }
+.chat-markdown a { @apply text-amber-300 underline decoration-amber-300/40 underline-offset-2; }
+.chat-markdown blockquote {
+  @apply border-l-2 border-amber-400/50 pl-4 text-stone-300 italic;
 }
-
-.chat-markdown ul {
-  list-style-type: disc;
-}
-.chat-markdown ol {
-  list-style-type: decimal;
-}
-
-.chat-markdown li {
-  margin-top: 0.375em;
-  margin-bottom: 0.375em;
-}
-
+.chat-markdown hr { @apply my-6 border-white/10; }
 .chat-markdown code {
-  background: rgba(255, 255, 255, 0.1);
-  padding: 0.125em 0.375em;
-  border-radius: 0.25em;
-  font-size: 0.85em;
+  @apply rounded-md bg-white/[0.08] px-1.5 py-0.5 font-mono text-[0.85em] text-amber-100;
 }
-
 .chat-markdown pre {
-  background: rgba(0, 0, 0, 0.3);
-  padding: 0.75em 1em;
-  border-radius: 0.375em;
-  overflow-x: auto;
-  margin-top: 0.75em;
-  margin-bottom: 0.75em;
+  @apply overflow-x-auto rounded-xl border border-white/[0.06] bg-black/40 px-4 py-3;
 }
-
-.chat-markdown pre code {
-  background: none;
-  padding: 0;
-}
-
-.chat-markdown strong {
-  font-weight: 600;
-}
-
-.chat-markdown a {
-  color: #818cf8;
-  text-decoration: underline;
-}
+.chat-markdown pre code { @apply bg-transparent p-0 text-stone-200; }
+.chat-markdown table { @apply w-full border-collapse text-sm; }
+.chat-markdown th,
+.chat-markdown td { @apply border border-white/10 px-3 py-1.5 text-left; }
+.chat-markdown th { @apply bg-white/[0.04] font-medium text-stone-100; }

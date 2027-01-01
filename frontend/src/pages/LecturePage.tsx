@@ -1,60 +1,61 @@
-import { useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { lectureChat, markStudied } from '../api';
+import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { getLectureTopic, lectureChat, markStudied } from '../api';
 import ChatWindow, { type Message } from '../components/ChatWindow';
 
 export default function LecturePage() {
-  const { topicId } = useParams<{ topicId: string }>();
-  const navigate = useNavigate();
+  const topicId = Number(useParams().topicId);
+  const [title, setTitle] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [sessionId, setSessionId] = useState<number | undefined>();
   const [loading, setLoading] = useState(false);
-  const tid = Number(topicId);
+  const [studied, setStudied] = useState(false);
 
-  const handleSend = async (text: string) => {
+  useEffect(() => {
+    getLectureTopic(topicId).then((t) => setTitle(t.title));
+  }, [topicId]);
+
+  const send = async (text: string) => {
     setMessages((prev) => [...prev, { role: 'user', content: text }]);
     setLoading(true);
-
     try {
-      const res = await lectureChat(text, tid, sessionId);
+      const res = await lectureChat(text, topicId, sessionId);
       setSessionId(res.session_id);
       setMessages((prev) => [...prev, { role: 'assistant', content: res.reply }]);
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : 'Something went wrong';
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: `Error: ${errMsg}` },
-      ]);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Something went wrong';
+      setMessages((prev) => [...prev, { role: 'assistant', content: `Error: ${message}` }]);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleMarkStudied = async () => {
-    await markStudied(tid);
-    navigate(-1);
-  };
-
   return (
-    <div>
-      <div className="flex items-center justify-between mb-4">
-        <h1 className="text-xl font-semibold text-white">Lecture</h1>
+    <div className="mx-auto max-w-3xl">
+      <div className="mb-6 flex flex-wrap items-end gap-3 border-b border-white/[0.06] pb-5">
+        <div className="min-w-0 flex-1">
+          <p className="eyebrow">Study session</p>
+          <h1 className="mt-1 font-display text-2xl font-medium text-stone-50">{title || ' '}</h1>
+        </div>
         <button
-          onClick={handleMarkStudied}
-          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-white text-sm transition-colors"
+          onClick={() => markStudied(topicId).then(() => setStudied(true))}
+          disabled={studied}
+          title="Adds this topic to your review queue"
+          className={`btn ${studied ? 'btn-secondary text-emerald-300 disabled:opacity-100' : 'btn-secondary'}`}
         >
-          Mark as Studied
+          {studied ? '✓ Marked as studied' : 'Mark as studied'}
         </button>
+        <Link to={`/exam?topic=${topicId}`} className="btn btn-primary">Exam me on this</Link>
       </div>
       <ChatWindow
         messages={messages}
-        onSend={handleSend}
+        onSend={send}
         loading={loading}
         placeholder="Ask about this topic..."
         shortcuts={[
-          { label: 'Teach me this topic', message: 'Please teach me this topic from the beginning. Start with the fundamentals.' },
-          { label: 'Give me examples', message: 'Can you give me practical examples and analogies for this topic?' },
-          { label: 'Summary', message: 'Give me a concise summary of the key concepts.' },
+          { label: 'Teach me this topic', message: 'Teach me this topic from the beginning.' },
+          { label: 'Examples & analogies', message: 'Give me concrete examples and analogies for this topic.' },
+          { label: 'Summary', message: 'Give me a concise summary of the key ideas.' },
         ]}
       />
     </div>

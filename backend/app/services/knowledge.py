@@ -1,50 +1,65 @@
+"""The knowledge model: what the user knows about each concept, and when to review it.
+
+For each concept we keep a series of UserKnowledge snapshots (newest = current):
+  mastery_score  0-1, how well they understood it at the last assessment
+  stability      memory half-life in days. It grows after good answers and shrinks
+                 after bad ones. It doubles as the review interval.
+  strengths / weak_points   short phrases kept up to date by the grader
+
+Two derived values:
+  retention      = 0.5 ** (days since review / stability). Estimated chance they still remember.
+  effective mastery = mastery_score * retention. What we show in the UI.
+A concept is due for review once `stability` days have passed since the last review.
+"""
 import json
-import math
+from datetime import timezone
+
 from sqlmodel import Session, select
-from app.models import (
-    Topic, KnowledgeNode, KnowledgeEdge, TopicConceptLink,
-    UserKnowledge, utcnow,
-)
-from app.services.llm import chat_structured, CONCEPT_MATCHING_SYSTEM, CONCEPT_MATCHING_SCHEMA
+
+from app.models import Topic, KnowledgeNode, TopicConceptLink, UserKnowledge, utcnow
+from app.services.llm import ask_json, CONCEPT_MATCHING_SYSTEM, CONCEPT_MATCHING_SCHEMA
 
 
-# ── Decay Formula ──────────────────────────────────────────
+# ── Reading the current state ──────────────────────────────
 
-def effective_mastery(stored_mastery: float, stability: float, days_since_review: float) -> float:
-    """Compute decayed mastery using an exponential forgetting curve.
+def days_since_review(uk: UserKnowledge) -> float:
+    reviewed = uk.last_reviewed_at or uk.created_at
+    if reviewed.tzinfo is None:  # SQLite hands back naive datetimes
+        reviewed = reviewed.replace(tzinfo=timezone.utc)
+    return (utcnow() - reviewed).total_seconds() / 86400
 
-    stability is the half-life in days: when days_since_review == stability,
-    the returned value is stored_mastery * 0.5.
-    """
-    if days_since_review <= 0 or stability <= 0:
-        return stored_mastery
-    decay = math.exp(-days_since_review * math.log(2) / stability)
-    return stored_mastery * decay
+
+def retention(uk: UserKnowledge) -> float:
+    return 0.5 ** (days_since_review(uk) / max(uk.stability, 0.1))
 
 
 def get_effective_mastery(uk: UserKnowledge) -> float:
-    """Convenience wrapper that computes effective mastery from a UserKnowledge record."""
-    if uk.created_at is None:
-        return 0.0
-    now = utcnow()
-    created = uk.created_at
-    # SQLite returns naive datetimes; ensure both sides match
-    if created.tzinfo is None:
-        from datetime import timezone
-        created = created.replace(tzinfo=timezone.utc)
-    days = (now - created).total_seconds() / 86400
-    return effective_mastery(uk.mastery_score, uk.stability, days)
+    return uk.mastery_score * retention(uk)
 
 
-def is_due_for_review(uk: UserKnowledge, threshold: float = 0.5) -> bool:
-    """A concept is due when its effective mastery drops below threshold."""
-    return get_effective_mastery(uk) < threshold
+def is_due(uk: UserKnowledge) -> bool:
+    return days_since_review(uk) >= uk.stability
 
 
-# ── Latest Record Query ───────────────────────────────────
+def days_until_due(uk: UserKnowledge) -> float:
+    return uk.stability - days_since_review(uk)
+
+
+def format_days(days: float) -> str:
+    if days <= 0:
+        return "now"
+    if days < 1:
+        return "later today"
+    if days < 2:
+        return "tomorrow"
+    if days < 14:
+        return f"in {int(days)} days"
+    if days < 60:
+        return f"in {int(days / 7)} weeks"
+    return f"in {int(days / 30)} months"
+
 
 def get_latest_knowledge(node_id: int, db: Session) -> UserKnowledge | None:
-    """Get the most recent UserKnowledge record for a given concept."""
     return db.exec(
         select(UserKnowledge)
         .where(UserKnowledge.node_id == node_id)
@@ -53,96 +68,89 @@ def get_latest_knowledge(node_id: int, db: Session) -> UserKnowledge | None:
 
 
 def get_all_latest_knowledge(db: Session) -> list[UserKnowledge]:
-    """Get the most recent UserKnowledge record for each concept the user has studied."""
-    all_records = db.exec(
-        select(UserKnowledge).order_by(UserKnowledge.created_at.desc())
-    ).all()
-    seen = set()
-    latest = []
-    for uk in all_records:
-        if uk.node_id not in seen:
-            seen.add(uk.node_id)
-            latest.append(uk)
-    return latest
+    """The newest snapshot for every concept."""
+    rows = db.exec(select(UserKnowledge).order_by(UserKnowledge.created_at.desc())).all()
+    latest = {}
+    for uk in rows:
+        latest.setdefault(uk.node_id, uk)
+    return list(latest.values())
 
 
-# ── Knowledge Helpers ──────────────────────────────────────
-
-def get_or_create_knowledge_for_topic(topic_id: int, db: Session) -> tuple[UserKnowledge, KnowledgeNode]:
-    """Resolve topic -> concept -> latest user knowledge, creating lazily if needed.
-
-    Returns (UserKnowledge, KnowledgeNode). Creates KnowledgeNode + TopicConceptLink
-    if the topic has no linked concept yet (fallback for topics created before
-    the concept matching system was added).
-    """
-    # Find existing link
-    link = db.exec(
-        select(TopicConceptLink).where(TopicConceptLink.topic_id == topic_id)
-    ).first()
-
+def get_node_for_topic(topic_id: int, db: Session) -> KnowledgeNode:
+    """The concept a topic teaches. Creates one if concept matching never linked it."""
+    link = db.exec(select(TopicConceptLink).where(TopicConceptLink.topic_id == topic_id)).first()
     if link:
-        node = db.get(KnowledgeNode, link.node_id)
-    else:
-        # Lazy creation: topic has no linked concept yet
-        topic = db.get(Topic, topic_id)
-        node = KnowledgeNode(name=topic.title, description=topic.description)
-        db.add(node)
-        db.commit()
-        db.refresh(node)
-        link = TopicConceptLink(topic_id=topic_id, node_id=node.id)
-        db.add(link)
-        db.commit()
+        return db.get(KnowledgeNode, link.node_id)
 
-    # Get latest UserKnowledge or create initial record
-    uk = get_latest_knowledge(node.id, db)
-    if not uk:
-        uk = UserKnowledge(node_id=node.id)
-        db.add(uk)
-        db.commit()
-        db.refresh(uk)
-
-    return uk, node
+    topic = db.get(Topic, topic_id)
+    node = KnowledgeNode(name=topic.title, description=topic.description)
+    db.add(node)
+    db.commit()
+    db.refresh(node)
+    db.add(TopicConceptLink(topic_id=topic_id, node_id=node.id))
+    db.commit()
+    return node
 
 
-def update_knowledge_from_quiz(
-    node_id: int, composite_score: float, weak_points: list[str], db: Session
+def describe_knowledge(uk: UserKnowledge | None) -> str:
+    """What we know about the learner on one concept, as text for an LLM prompt."""
+    if uk is None or (uk.review_count == 0 and not uk.strengths and not uk.weak_points):
+        return "Not assessed yet."
+    return (
+        f"Mastery: {uk.mastery_score:.0%} after {uk.review_count} review(s)\n"
+        f"Strengths: {json.dumps(uk.strengths)}\n"
+        f"Weak points: {json.dumps(uk.weak_points)}"
+    )
+
+
+# ── Updating after an exam question or homework ─────────────
+
+def record_assessment(
+    node_id: int,
+    score: float,  # 0-1
+    strengths: list[str],
+    weak_points: list[str],
+    db: Session,
+    is_review: bool = True,
 ) -> UserKnowledge:
-    """Create a new UserKnowledge record after a quiz attempt.
+    """Save a new knowledge snapshot after the user was graded on this concept.
 
-    The new record captures the updated mastery state as a snapshot,
-    preserving the previous record as history.
+    is_review=True  (oral exam): this was a memory test, so also update the review
+                    schedule and restart the forgetting clock.
+    is_review=False (homework): done untimed with notes allowed, so it updates mastery
+                    and strengths/gaps but leaves the review schedule alone.
     """
     prev = get_latest_knowledge(node_id, db)
-
-    # Compute new values from previous state (or defaults)
     prev_mastery = prev.mastery_score if prev else 0.0
-    prev_stability = prev.stability if prev else 1.0
+    prev_stability = max(prev.stability, 1.0) if prev else 1.0  # 1 day minimum to grow from
     prev_count = prev.review_count if prev else 0
-    prev_weak = prev.weak_points if prev else []
+    prev_reviewed_at = (prev.last_reviewed_at or prev.created_at) if prev else None
 
-    # Weighted moving average for mastery
-    new_mastery = 0.6 * prev_mastery + 0.4 * composite_score
+    # Blend the new score into mastery. The first assessment counts fully; later
+    # ones count less, but never under 35% so mastery can still move quickly.
+    weight = max(1 / (prev_count + 1), 0.35)
+    mastery = prev_mastery + weight * (score - prev_mastery)
 
-    # Update weak points
-    all_weak = list(set(prev_weak + weak_points))
-    if composite_score > 0.8:
-        all_weak = [w for w in all_weak if w in weak_points]
-
-    # Spaced repetition: update stability (half-life)
-    if composite_score >= 0.7:
-        new_stability = min(prev_stability * 2.5, 365)
-    elif composite_score >= 0.4:
-        new_stability = max(prev_stability * 0.8, 0.5)
+    if is_review:
+        if score >= 0.7:
+            stability = min(prev_stability * 2.5, 180)  # solid: wait much longer
+        elif score >= 0.4:
+            stability = prev_stability * 1.2  # shaky: wait a little longer
+        else:
+            stability = 1.0  # didn't know it: review tomorrow
+        review_count = prev_count + 1
+        reviewed_at = utcnow()
     else:
-        new_stability = 0.5
+        stability, review_count, reviewed_at = prev_stability, prev_count, prev_reviewed_at
 
-    # Create new snapshot record
     uk = UserKnowledge(
         node_id=node_id,
-        mastery_score=new_mastery,
-        stability=new_stability,
-        review_count=prev_count + 1,
-        weak_points_json=json.dumps(all_weak),
+        mastery_score=mastery,
+        stability=stability,
+        review_count=review_count,
+        strengths_json=json.dumps(strengths),
+        weak_points_json=json.dumps(weak_points),
+        last_reviewed_at=reviewed_at,
     )
     db.add(uk)
     db.commit()
@@ -150,114 +158,49 @@ def update_knowledge_from_quiz(
     return uk
 
 
-def format_next_review(stability: float) -> str:
-    """Human-readable string for when the next review is expected."""
-    days = stability  # stability IS the half-life, so review is due in ~stability days
-    if days < 1:
-        return "later today"
-    elif days < 2:
-        return "tomorrow"
-    elif days < 7:
-        return f"in {int(days)} days"
-    elif days < 30:
-        return f"in {int(days / 7)} weeks"
-    else:
-        return f"in {int(days / 30)} months"
+def mark_studied(node_id: int, db: Session) -> None:
+    """After a lecture: put the concept in the review queue if it isn't already."""
+    if get_latest_knowledge(node_id, db) is None:
+        # stability=0 means "due right away", so it shows up for the next exam.
+        db.add(UserKnowledge(node_id=node_id, mastery_score=0.1, stability=0.0))
+        db.commit()
 
 
-# ── LLM Concept Matching ──────────────────────────────────
-
-def _get_leaf_topics(curriculum_id: int, db: Session) -> list[Topic]:
-    """Get leaf topics (no children) for a curriculum."""
-    all_topics = db.exec(
-        select(Topic).where(Topic.curriculum_id == curriculum_id)
-    ).all()
-    parent_ids = {t.parent_id for t in all_topics if t.parent_id is not None}
-    return [t for t in all_topics if t.id not in parent_ids]
-
+# ── Linking curriculum topics to concepts ──────────────────
 
 def match_topics_to_concepts(curriculum_id: int, db: Session) -> None:
-    """Match curriculum topics to existing or new KnowledgeNodes via LLM."""
-    leaf_topics = _get_leaf_topics(curriculum_id, db)
-    if not leaf_topics:
-        return
+    """Ask the LLM which concept each not-yet-linked leaf topic teaches, reusing
+    existing concepts (from any curriculum) where possible."""
+    topics = db.exec(select(Topic).where(Topic.curriculum_id == curriculum_id)).all()
+    parent_ids = {t.parent_id for t in topics}
+    linked_ids = set(db.exec(select(TopicConceptLink.topic_id)).all())
+    unlinked_leaves = [t for t in topics if t.id not in parent_ids and t.id not in linked_ids]
 
-    # Get existing nodes
-    existing_nodes = db.exec(select(KnowledgeNode)).all()
-    existing_list = [
-        {"id": n.id, "name": n.name, "description": n.description}
-        for n in existing_nodes
-    ]
+    concepts = [{"id": n.id, "name": n.name, "description": n.description}
+                for n in db.exec(select(KnowledgeNode)).all()]
 
-    # Batch topics (up to 20 per call)
-    batch_size = 20
-    for i in range(0, len(leaf_topics), batch_size):
-        batch = leaf_topics[i:i + batch_size]
-        topics_list = [
-            {"slug": t.slug, "title": t.title, "description": t.description}
-            for t in batch
-        ]
-
+    for i in range(0, len(unlinked_leaves), 20):  # 20 topics per LLM call
+        batch = {t.slug: t for t in unlinked_leaves[i:i + 20]}
         prompt = (
-            f"Match these curriculum topics to existing knowledge concepts, "
-            f"or propose new concepts if no match exists.\n\n"
-            f"Curriculum topics:\n{json.dumps(topics_list, indent=2)}\n\n"
-            f"Existing knowledge concepts:\n{json.dumps(existing_list, indent=2)}"
+            "Curriculum topics:\n"
+            + json.dumps([{"slug": t.slug, "title": t.title, "description": t.description}
+                          for t in batch.values()], indent=2)
+            + "\n\nExisting concepts:\n" + json.dumps(concepts, indent=2)
         )
+        result = ask_json(prompt, CONCEPT_MATCHING_SYSTEM, CONCEPT_MATCHING_SCHEMA)
 
-        result = chat_structured(
-            messages=[{"role": "user", "content": prompt}],
-            system=CONCEPT_MATCHING_SYSTEM,
-            schema=CONCEPT_MATCHING_SCHEMA,
-            schema_name="concept_matching",
-        )
-
-        # Build slug -> topic lookup
-        slug_to_topic = {t.slug: t for t in batch}
-
-        for match in result.get("matches", []):
-            topic = slug_to_topic.get(match["topic_slug"])
-            if not topic:
+        for match in result["matches"]:
+            topic = batch.pop(match["topic_slug"], None)  # pop: ignore duplicates
+            if topic is None:
                 continue
-
-            # Skip if link already exists
-            existing_link = db.exec(
-                select(TopicConceptLink).where(TopicConceptLink.topic_id == topic.id)
-            ).first()
-            if existing_link:
-                continue
-
-            if match.get("matched_node_id") is not None:
-                # Link to existing node
-                node_id = match["matched_node_id"]
-                # Verify node exists
-                if db.get(KnowledgeNode, node_id):
-                    link = TopicConceptLink(
-                        topic_id=topic.id,
-                        node_id=node_id,
-                        relevance=match.get("relevance", 1.0),
-                    )
-                    db.add(link)
-            else:
-                # Create new node
-                node = KnowledgeNode(
-                    name=match.get("new_node_name", topic.title),
-                    description=match.get("new_node_description", topic.description),
-                )
+            node_id = match["matched_node_id"]
+            if node_id is None or db.get(KnowledgeNode, node_id) is None:
+                node = KnowledgeNode(name=match["new_node_name"] or topic.title,
+                                     description=match["new_node_description"])
                 db.add(node)
                 db.commit()
                 db.refresh(node)
-
-                link = TopicConceptLink(
-                    topic_id=topic.id,
-                    node_id=node.id,
-                    relevance=match.get("relevance", 1.0),
-                )
-                db.add(link)
-
-                # Add to existing list for subsequent batches
-                existing_list.append(
-                    {"id": node.id, "name": node.name, "description": node.description}
-                )
-
+                node_id = node.id
+                concepts.append({"id": node.id, "name": node.name, "description": node.description})
+            db.add(TopicConceptLink(topic_id=topic.id, node_id=node_id, relevance=match["relevance"]))
         db.commit()

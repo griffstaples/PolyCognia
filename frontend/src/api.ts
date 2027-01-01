@@ -1,37 +1,23 @@
+// All calls to the backend, plus the types they return.
+
 const API = import.meta.env.VITE_API_URL || '/api';
 
-function getToken(): string | null {
-  return localStorage.getItem('token');
-}
-
-export function setToken(token: string) {
-  localStorage.setItem('token', token);
-}
-
-export function clearToken() {
-  localStorage.removeItem('token');
-}
-
-export function isLoggedIn(): boolean {
-  return !!getToken();
-}
+export const isLoggedIn = () => !!localStorage.getItem('token');
+export const setToken = (token: string) => localStorage.setItem('token', token);
+export const clearToken = () => localStorage.removeItem('token');
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getToken();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string> || {}),
-  };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
+  const headers: Record<string, string> = {};
+  // Let the browser set Content-Type for file uploads (FormData).
+  if (!(options.body instanceof FormData)) headers['Content-Type'] = 'application/json';
+  const token = localStorage.getItem('token');
+  if (token) headers['Authorization'] = `Bearer ${token}`;
 
   const res = await fetch(`${API}${path}`, { ...options, headers });
 
-  if (res.status === 401) {
+  if (res.status === 401 && path !== '/auth/login') {
     clearToken();
     window.location.href = '/login';
-    throw new Error('Unauthorized');
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -40,73 +26,87 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return res.json();
 }
 
-// Auth
-export const login = (password: string) =>
-  request<{ access_token: string }>('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ password }),
-  });
+const post = <T>(path: string, body?: unknown) =>
+  request<T>(path, { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body ?? {}) });
 
-// Dashboard
-export const getDashboard = () => request<DashboardStats>('/dashboard');
+// Auth & status
+export const login = (password: string) => post<{ access_token: string }>('/auth/login', { password });
+export const getHealth = () => request<{ status: string; llm_configured: boolean }>('/health');
+
+// Dashboard & knowledge
+export const getDashboard = () => request<Dashboard>('/dashboard');
+export const getKnowledge = () => request<Concept[]>('/knowledge');
+export const getConnector = () => request<{ path: string }>('/connector');
+
+// Where the backend lives (the connector URL is on the backend, not the frontend).
+export const backendOrigin = () =>
+  API.startsWith('http') ? new URL(API).origin : window.location.origin;
+
+// Profile: what you tell the AI about yourself (added to every prompt)
+export const getProfile = () => request<{ about_me: string }>('/profile');
+export const saveProfile = (about_me: string) =>
+  request<{ about_me: string }>('/profile', { method: 'PUT', body: JSON.stringify({ about_me }) });
 
 // Curricula
-export const listCurricula = () => request<Curriculum[]>('/curricula');
 export const getCurriculum = (id: number) => request<Curriculum>(`/curricula/${id}`);
 export const getTopics = (id: number) => request<Topic[]>(`/curricula/${id}/topics`);
-export const deleteCurriculum = (id: number) =>
-  request(`/curricula/${id}`, { method: 'DELETE' });
-export const curriculumChat = (message: string, sessionId?: number) =>
-  request<ChatResponse>('/curricula/chat', {
-    method: 'POST',
-    body: JSON.stringify({ message, session_id: sessionId }),
-  });
-export const generateHierarchy = (sessionId: number) =>
-  request<GenerateHierarchyResponse>('/curricula/generate-hierarchy', {
-    method: 'POST',
-    body: JSON.stringify({ session_id: sessionId }),
-  });
-export const expandCurriculum = (sessionId: number, hierarchy?: HierarchyData) =>
-  request<ExpandResponse>('/curricula/expand', {
-    method: 'POST',
-    body: JSON.stringify({ session_id: sessionId, hierarchy }),
-  });
+export const deleteCurriculum = (id: number) => request(`/curricula/${id}`, { method: 'DELETE' });
+export const generateCurriculum = (goal: string) => post<Curriculum>('/curricula/generate', { goal });
+export const reviseCurriculum = (id: number, instruction: string) =>
+  post<Curriculum>(`/curricula/${id}/revise`, { instruction });
 
 // Lecture
+export const getLectureTopic = (topicId: number) =>
+  request<{ id: number; title: string; description: string }>(`/lecture/topic/${topicId}`);
 export const lectureChat = (message: string, topicId: number, sessionId?: number) =>
-  request<LectureChatResponse>('/lecture/chat', {
-    method: 'POST',
-    body: JSON.stringify({ message, topic_id: topicId, session_id: sessionId }),
-  });
-export const markStudied = (topicId: number) =>
-  request('/lecture/mark-studied/' + topicId, { method: 'POST' });
+  post<{ reply: string; session_id: number }>('/lecture/chat', { message, topic_id: topicId, session_id: sessionId });
+export const markStudied = (topicId: number) => post(`/lecture/mark-studied/${topicId}`);
 
-// Quiz
-export const getDueTopics = () => request<DueTopic[]>('/quiz/due');
-export const startQuiz = (topicId?: number) =>
-  request<QuizStartResponse>('/quiz/start', {
-    method: 'POST',
-    body: JSON.stringify({ topic_id: topicId }),
-  });
-export const submitAnswer = (sessionId: number, answer: string) =>
-  request<QuizAnswerResponse>('/quiz/answer', {
-    method: 'POST',
-    body: JSON.stringify({ session_id: sessionId, answer }),
-  });
-export const nextQuestion = (sessionId: number) =>
-  request<NextQuestionResponse>('/quiz/next', {
-    method: 'POST',
-    body: JSON.stringify({ session_id: sessionId }),
-  });
+// Exam
+export const startExam = (scope: { topic_id?: number; curriculum_id?: number }) =>
+  post<{ session_id: number; title: string; question: Question }>('/exam/start', scope);
+export const answerQuestion = (sessionId: number, answer: string, moveOn = false) =>
+  post<{ follow_up: string | null; grade: Grade | null }>(`/exam/${sessionId}/answer`, { answer, move_on: moveOn });
+export const nextQuestion = (sessionId: number) => post<Question>(`/exam/${sessionId}/next`);
+export const getExam = (sessionId: number) => request<ExamSummary>(`/exam/${sessionId}`);
+export const transcribe = (audio: Blob, hint: string) => {
+  const form = new FormData();
+  form.append('audio', audio, 'answer.webm');
+  form.append('hint', hint);
+  return post<{ text: string }>('/exam/transcribe', form);
+};
 
-// Types
-export interface DashboardStats {
-  total_curricula: number;
-  total_topics: number;
-  topics_studied: number;
-  topics_due: number;
-  average_mastery: number;
+// Free play: an open conversation that quizzes you and saves grades to the knowledge model
+export const sendFreePlay = (message: string, sessionId?: number) =>
+  post<{ session_id: number; reply: FreePlayMessage }>('/freeplay', { message, session_id: sessionId });
+export const listFreePlay = () => request<{ id: number; title: string; updated_at: string }[]>('/freeplay');
+export const getFreePlay = (sessionId: number) =>
+  request<{ id: number; title: string; messages: FreePlayMessage[] }>(`/freeplay/${sessionId}`);
+
+// Homework
+export const listHomework = () => request<HomeworkProblem[]>('/homework');
+export const generateHomework = (sessionId: number) => post<HomeworkProblem[]>('/homework/generate', { session_id: sessionId });
+export const submitHomework = (id: number, answer: string) => post<HomeworkProblem>(`/homework/${id}/submit`, { answer });
+
+// ── Types ──
+
+export interface Dashboard {
+  concepts_due: number;
+  concepts_studied: number;
   curricula: { id: number; title: string; topic_count: number; studied_count: number; mastery: number }[];
+}
+
+export interface Concept {
+  node_id: number;
+  name: string;
+  topic_id: number | null;
+  curriculum_title: string;
+  mastery: number;
+  review_count: number;
+  due: boolean;
+  next_review: string;
+  strengths: string[];
+  weak_points: string[];
 }
 
 export interface Curriculum {
@@ -114,7 +114,6 @@ export interface Curriculum {
   title: string;
   description: string;
   created_at: string;
-  topic_count: number;
 }
 
 export interface Topic {
@@ -122,78 +121,60 @@ export interface Topic {
   slug: string;
   title: string;
   description: string;
-  order: number;
   importance: string;
   estimated_hours: number | null;
   difficulty: number | null;
   prerequisites: string[];
   outcomes: string[];
-  parent_id: number | null;
   children: Topic[];
 }
 
-export interface ChatResponse {
-  reply: string;
-  session_id: number;
-}
-
-export interface HierarchyTopic {
-  id: string;
-  title: string;
-  children: HierarchyTopic[];
-}
-
-export interface HierarchyData {
-  title: string;
-  description: string;
-  topics: HierarchyTopic[];
-}
-
-export interface GenerateHierarchyResponse {
-  hierarchy: HierarchyData;
-  session_id: number;
-}
-
-export interface ExpandResponse {
-  curriculum_id: number;
-}
-
-export interface LectureChatResponse {
-  reply: string;
-  session_id: number;
-}
-
-export interface DueTopic {
-  topic_id: number;
-  topic_title: string;
-  curriculum_title: string;
-  mastery_score: number;
-  last_reviewed: string | null;
-  urgency: 'overdue' | 'due' | 'upcoming';
-}
-
-export interface QuizStartResponse {
-  session_id: number;
+export interface Question {
   topic_id: number;
   topic_title: string;
   question: string;
   question_type: string;
 }
 
-export interface NextQuestionResponse {
-  question: string;
-  question_type: string;
-  question_number: number;
-}
-
-export interface QuizAnswerResponse {
+export interface Grade {
   accuracy: number;
-  concision: number;
-  completeness: number;
+  depth: number;
+  clarity: number;
   feedback: string;
+  model_answer: string;
+  strengths: string[];
   weak_points: string[];
-  correct_answer: string;
-  mastery_score: number;
-  next_review_in: string;
-  question_number: number;
+  mastery: number;
+  next_review: string;
+}
+
+export interface ExamSummary {
+  title: string;
+  results: { topic_title: string; question: string; accuracy: number; depth: number; clarity: number }[];
+}
+
+export interface SavedGrade {
+  concept: string;
+  score: number; // 0-10
+  mastery: number; // 0-1, after this answer
+  next_review: string;
+}
+
+export interface FreePlayMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  saved: SavedGrade[];
+}
+
+export interface HomeworkProblem {
+  id: number;
+  topic_title: string;
+  title: string;
+  kind: string;
+  prompt: string;
+  user_answer: string;
+  score: number | null;
+  feedback: string;
+  model_solution: string;
+  created_at: string;
 }

@@ -6,7 +6,11 @@ import DashboardPage from './pages/DashboardPage';
 import CurriculumBuilderPage from './pages/CurriculumBuilderPage';
 import CurriculumViewPage from './pages/CurriculumViewPage';
 import LecturePage from './pages/LecturePage';
-import QuizPage from './pages/QuizPage';
+import ExamPage from './pages/ExamPage';
+import HomeworkPage from './pages/HomeworkPage';
+import KnowledgePage from './pages/KnowledgePage';
+import ChatPage from './pages/ChatPage';
+import ProfilePage from './pages/ProfilePage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   if (!isLoggedIn()) return <Navigate to="/login" replace />;
@@ -24,12 +28,15 @@ export default function App() {
             <ProtectedRoute>
               <Layout>
                 <Routes>
-                  <Route path="/" element={<DashboardPage />} />
+                  <Route path="/" element={<ChatPage />} />
+                  <Route path="/dashboard" element={<DashboardPage />} />
                   <Route path="/build" element={<CurriculumBuilderPage />} />
                   <Route path="/curriculum/:id" element={<CurriculumViewPage />} />
                   <Route path="/lecture/:topicId" element={<LecturePage />} />
-                  <Route path="/quiz" element={<QuizPage />} />
-                  <Route path="/quiz/:topicId" element={<QuizPage />} />
+                  <Route path="/exam" element={<ExamPage />} />
+                  <Route path="/homework" element={<HomeworkPage />} />
+                  <Route path="/knowledge" element={<KnowledgePage />} />
+                  <Route path="/profile" element={<ProfilePage />} />
                 </Routes>
               </Layout>
             </ProtectedRoute>

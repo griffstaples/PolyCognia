@@ -1,47 +1,62 @@
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { clearToken } from '../api';
+import Logo from './Logo';
+
+const nav = [
+  { to: '/', label: 'Chat' },
+  { to: '/dashboard', label: 'Dashboard' },
+  { to: '/build', label: 'New curriculum' },
+  { to: '/exam', label: 'Exam' },
+  { to: '/homework', label: 'Homework' },
+  { to: '/knowledge', label: 'Knowledge' },
+];
 
 export default function Layout({ children }: { children: React.ReactNode }) {
-  const location = useLocation();
   const navigate = useNavigate();
 
-  const nav = [
-    { to: '/', label: 'Dashboard' },
-    { to: '/build', label: 'Build Curriculum' },
-    { to: '/quiz', label: 'Quiz' },
-  ];
-
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100">
-      <header className="border-b border-gray-800 bg-gray-900/80 backdrop-blur sticky top-0 z-10">
-        <div className="max-w-5xl mx-auto px-4 flex items-center justify-between h-14">
-          <Link to="/" className="text-lg font-semibold text-white">
-            LearnApp
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-20 border-b border-white/[0.06] bg-stone-950/70 backdrop-blur-xl">
+        <div className="mx-auto flex h-16 max-w-5xl items-center gap-6 px-4">
+          <Link to="/" className="flex items-center gap-2.5">
+            <Logo />
+            <span className="font-display text-xl font-medium tracking-tight text-stone-50">Polycognia</span>
           </Link>
-          <nav className="flex gap-1">
+          <nav className="-mx-1 flex flex-1 gap-1 overflow-x-auto px-1">
             {nav.map((n) => (
-              <Link
+              <NavLink
                 key={n.to}
                 to={n.to}
-                className={`px-3 py-1.5 rounded-md text-sm transition-colors ${
-                  location.pathname === n.to
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-gray-400 hover:text-white hover:bg-gray-800'
-                }`}
+                end
+                className={({ isActive }) =>
+                  `whitespace-nowrap rounded-lg px-3 py-1.5 text-sm transition-colors ${
+                    isActive
+                      ? 'bg-amber-400/10 text-amber-200 ring-1 ring-inset ring-amber-400/20'
+                      : 'text-stone-400 hover:bg-white/[0.05] hover:text-stone-100'
+                  }`
+                }
               >
                 {n.label}
-              </Link>
+              </NavLink>
             ))}
-            <button
-              onClick={() => { clearToken(); navigate('/login'); }}
-              className="px-3 py-1.5 rounded-md text-sm text-gray-500 hover:text-white hover:bg-gray-800 ml-2"
-            >
-              Logout
-            </button>
           </nav>
+          <NavLink
+            to="/profile"
+            className={({ isActive }) =>
+              `text-sm transition-colors ${isActive ? 'text-amber-200' : 'text-stone-400 hover:text-stone-100'}`
+            }
+          >
+            Profile
+          </NavLink>
+          <button
+            onClick={() => { clearToken(); navigate('/login'); }}
+            className="text-sm text-stone-500 transition-colors hover:text-stone-200"
+          >
+            Log out
+          </button>
         </div>
       </header>
-      <main className="max-w-5xl mx-auto px-4 py-6">{children}</main>
+      <main className="mx-auto max-w-5xl px-4 py-10">{children}</main>
     </div>
   );
 }

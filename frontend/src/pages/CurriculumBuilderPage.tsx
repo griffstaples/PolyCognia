@@ -1,176 +1,74 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { curriculumChat, generateHierarchy, expandCurriculum, type HierarchyData } from '../api';
-import ChatWindow, { type Message } from '../components/ChatWindow';
+import { generateCurriculum } from '../api';
+
+// One box: say what you want to learn, however roughly. You can refine the
+// curriculum afterward from its page, so there's no need to get this perfect.
+
+const examples = [
+  'Computer networking, deep enough to pass a systems qualifying exam',
+  'Linear algebra for machine learning',
+  'The fall of the Roman Republic',
+  'Organic chemistry from scratch',
+];
 
 export default function CurriculumBuilderPage() {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [sessionId, setSessionId] = useState<number | undefined>();
+  const [goal, setGoal] = useState('');
   const [loading, setLoading] = useState(false);
-  const [hierarchy, setHierarchy] = useState<HierarchyData | null>(null);
+  const [error, setError] = useState('');
   const navigate = useNavigate();
 
-  const handleSend = async (text: string) => {
-    setMessages((prev) => [...prev, { role: 'user', content: text }]);
+  const create = async () => {
     setLoading(true);
-
+    setError('');
     try {
-      const res = await curriculumChat(text, sessionId);
-      setSessionId(res.session_id);
-      setMessages((prev) => [...prev, { role: 'assistant', content: res.reply }]);
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : 'Something went wrong';
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: `Error: ${errMsg}` },
-      ]);
-    } finally {
+      const curriculum = await generateCurriculum(goal.trim());
+      navigate(`/curriculum/${curriculum.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong');
       setLoading(false);
     }
   };
-
-  const handleGenerateHierarchy = async () => {
-    if (!sessionId) return;
-    setLoading(true);
-
-    try {
-      const res = await generateHierarchy(sessionId);
-      setSessionId(res.session_id);
-      setHierarchy(res.hierarchy);
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: `**${res.hierarchy.title}**\n\n${res.hierarchy.description}\n\nHierarchy generated with ${countTopics(res.hierarchy.topics)} topics. Review it below and click "Expand Full Curriculum" when ready, or keep chatting to adjust.` },
-      ]);
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : 'Something went wrong';
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: `Error generating hierarchy: ${errMsg}` },
-      ]);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleExpand = async () => {
-    if (!sessionId || !hierarchy) return;
-    setLoading(true);
-
-    setMessages((prev) => [
-      ...prev,
-      { role: 'user', content: 'Looks good! Expanding with full details...' },
-    ]);
-
-    try {
-      const res = await expandCurriculum(sessionId, hierarchy);
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: 'Curriculum created! Redirecting...' },
-      ]);
-      setTimeout(() => navigate(`/curriculum/${res.curriculum_id}`), 1500);
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : 'Something went wrong';
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: `Error expanding curriculum: ${errMsg}` },
-      ]);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const shortcuts = [
-    { label: 'Learn a programming language', message: 'I want to learn a new programming language. Help me pick one and build a curriculum.' },
-    { label: 'Study mathematics', message: 'I want to study mathematics. Let\'s discuss what area and build a curriculum.' },
-    { label: 'History topic', message: 'I want to learn about a historical topic in depth. Help me plan it out.' },
-    { label: 'Science subject', message: 'I want to study a science subject. Help me build a structured curriculum.' },
-  ];
 
   return (
-    <div>
-      <h1 className="text-xl font-semibold text-white mb-4">Build a Curriculum</h1>
-      <ChatWindow
-        messages={messages}
-        onSend={handleSend}
-        loading={loading}
-        placeholder="Describe what you want to learn..."
-        shortcuts={shortcuts}
-      />
+    <div className="fade-up mx-auto max-w-2xl pt-6">
+      <p className="eyebrow">New curriculum</p>
+      <h1 className="page-title mt-2">
+        What do you want to <em className="text-amber-200">learn</em>?
+      </h1>
+      <p className="mt-3 text-stone-400">
+        A few words is enough. Add your background or goals if you like. You can adjust the curriculum afterward.
+      </p>
 
-      {/* Action buttons */}
-      {sessionId && !hierarchy && (
-        <div className="mt-4">
-          <button
-            onClick={handleGenerateHierarchy}
-            disabled={loading}
-            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-medium transition-colors disabled:opacity-50"
-          >
-            Generate Hierarchy
+      <div className="mt-8 space-y-4">
+        <textarea
+          value={goal}
+          onChange={(e) => setGoal(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && goal.trim() && !loading && create()}
+          placeholder="e.g. Computer networking, deep enough to pass a systems qualifying exam. I know basic programming."
+          rows={5}
+          autoFocus
+          disabled={loading}
+          className="field resize-y text-lg"
+        />
+        <div className="flex flex-wrap gap-2">
+          {examples.map((ex) => (
+            <button key={ex} onClick={() => setGoal(ex)} disabled={loading}
+              className="chip px-3 py-1 text-xs transition-colors hover:border-amber-400/40 hover:text-amber-200">
+              {ex}
+            </button>
+          ))}
+        </div>
+        {error && <p className="error">{error}</p>}
+        <div className="flex items-center gap-4 pt-2">
+          <button onClick={create} disabled={!goal.trim() || loading} className="btn btn-primary px-6 py-3">
+            {loading ? <span className="loading">Designing your curriculum</span> : 'Create curriculum'}
           </button>
-          <span className="text-gray-400 text-sm ml-3">
-            Click when you're done discussing to generate the topic structure
+          <span className="text-sm text-stone-500">
+            {loading ? 'This can take up to a minute.' : '⌘ Enter'}
           </span>
         </div>
-      )}
-
-      {hierarchy && (
-        <div className="mt-4 space-y-3">
-          <div className="border border-gray-700 rounded-lg p-4 max-h-96 overflow-y-auto">
-            <h3 className="text-white font-medium mb-2">{hierarchy.title}</h3>
-            {hierarchy.topics.map((topic) => (
-              <HierarchyNode key={topic.id} topic={topic} depth={0} />
-            ))}
-          </div>
-          <div className="flex items-center gap-3">
-            <button
-              onClick={handleExpand}
-              disabled={loading}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-medium transition-colors disabled:opacity-50"
-            >
-              Expand Full Curriculum
-            </button>
-            <button
-              onClick={() => setHierarchy(null)}
-              disabled={loading}
-              className="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-gray-300 rounded-lg font-medium transition-colors disabled:opacity-50"
-            >
-              Regenerate
-            </button>
-            <span className="text-gray-400 text-sm">
-              or keep chatting to refine, then regenerate
-            </span>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-interface HierarchyNodeTopic {
-  id: string;
-  title: string;
-  children: HierarchyNodeTopic[];
-}
-
-function HierarchyNode({ topic, depth }: { topic: HierarchyNodeTopic; depth: number }) {
-  const hasChildren = topic.children && topic.children.length > 0;
-  return (
-    <div style={{ marginLeft: depth * 16 }}>
-      <div className="text-gray-300 text-sm py-0.5">
-        {hasChildren ? '▸ ' : '• '}{topic.title}
       </div>
-      {hasChildren && topic.children.map((child) => (
-        <HierarchyNode key={child.id} topic={child} depth={depth + 1} />
-      ))}
     </div>
   );
-}
-
-function countTopics(topics: HierarchyNodeTopic[]): number {
-  let count = 0;
-  for (const t of topics) {
-    count += 1;
-    if (t.children) count += countTopics(t.children);
-  }
-  return count;
 }
